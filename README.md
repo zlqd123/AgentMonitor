@@ -10,7 +10,7 @@
 
 > Fork development: this feature branch adds read-only DSH, ZCode and WorkBuddy adapters, preserves Antigravity, and keeps LAN/server deployments available. See the [fork guide and branch policy](docs/fork-development.md). `main` is an unmodified upstream mirror.
 >
-> Fork builds retain six Android permissions and use pasted connection information instead of in-app camera scanning. The upstream releases linked below do not include the fork adapters; fork builds and their verification results are separate.
+> The fork's main Android manifest retains six declared permissions and uses pasted connection information instead of in-app camera scanning. The upstream releases linked below do not include the fork adapters; fork builds and their verification results are separate.
 
 Watch local AI coding agents (**Codex CLI / Desktop**, **Claude Code**, and **Antigravity**) from your Android phone on the same Wi-Fi/LAN — **strictly read-only**, with no remote control channel and no terminal, Python, Git, or Docker needed for everyday LAN monitoring. When an agent requests approval, fails, or finishes a turn, your phone shows sanitized run status, notifications, Live Updates / Super Island pills, and home-screen widgets; an optional self-hosted HTTPS relay supports read-only 4G/5G monitoring away from home.
 

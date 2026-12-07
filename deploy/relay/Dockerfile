@@ -23,8 +23,10 @@ RUN pip install --no-cache-dir -r requirements-relay.txt
 
 COPY LICENSE THIRD_PARTY_NOTICES.md ./
 COPY shared/protocol ./shared/protocol
+COPY shared/transport.py ./shared/transport.py
 COPY platform_adapters ./platform_adapters
 COPY relay ./relay
+RUN python -B -c "import relay.cli"
 
 RUN chown -R root:root /opt/agent-monitor-relay \
     && chmod -R u=rwX,go=rX /opt/agent-monitor-relay

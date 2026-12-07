@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import io
 import json
 from pathlib import Path
+import shlex
 import sys
 
 from fastapi.testclient import TestClient
@@ -54,7 +55,11 @@ def test_claude_hook_cli_full_lifecycle_to_relay_and_feature_negotiation(tmp_pat
 
     plan = load_claude_patch_plan()
     assert plan["source"] == "claude_code"
-    assert "collector/hook_cli.py claude_code" in build_claude_hook_command(ROOT, db_path, mapping_path)
+    command = build_claude_hook_command(ROOT, db_path, mapping_path)
+    assert shlex.split(command)[:6] == [
+        sys.executable, "-IB", str(ROOT / "collector/hook_cli.py"),
+        "claude_code", str(db_path), str(mapping_path),
+    ]
 
     sid = "claude-sess-001"
     records_and_args = [

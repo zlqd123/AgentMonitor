@@ -49,7 +49,7 @@ The [TaroBird design comparison](tarobird-reference.md) and [Persona design comp
 
 ## Verification and build limits
 
-The fork workflow tests portable Python on Linux and Windows, the existing full collector suite on macOS, DSH JavaScript projection/ACK behavior, and server plus LAN Android builds on the official JDK/SDK setup. The upstream workflow remains unchanged.
+The fork workflow tests portable Python on Linux and Windows, the existing full collector suite on macOS, DSH JavaScript projection/ACK behavior, and server plus LAN Android builds on the official JDK/SDK setup. The upstream workflow is retained, with its APK expectation adapted to the fork: six explicitly declared main-manifest permissions and nine merged APK permissions including existing library additions.
 
 ```sh
 python -m pytest tests/ -q
