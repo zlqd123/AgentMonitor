@@ -78,7 +78,7 @@
       "enum": ["online", "collector_stale", "relay_disconnected", "unsynced"]
     },
     "Source": {
-      "enum": ["codex_cli", "codex_desktop", "antigravity", "claude_code"]
+      "enum": ["codex_cli", "codex_desktop", "antigravity", "claude_code", "dsh", "zcode", "workbuddy"]
     },
     "ActivityKind": {
       "enum": [

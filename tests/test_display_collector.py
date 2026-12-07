@@ -351,6 +351,7 @@ def test_antigravity_only_explicit_titles(key):
     ({}, {"reason": "核验 glpat-abcdefgh"}, None),
     ({}, {}, None),
 ])
+@pytest.mark.skipif(os.name == "nt", reason="Existing macOS launcher requires the fixed POSIX /usr/bin/jq executable")
 def test_launcher_adapter_with_synthetic_and_legacy_receipts(tmp_path, explicit, historical, expected):
     path = tmp_path / "20261204T010101-0123456789/events.jsonl"
     path.parent.mkdir()

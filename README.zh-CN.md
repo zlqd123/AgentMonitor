@@ -8,6 +8,8 @@
 
 # Agent Monitor
 
+> 本 fork 在保留反重力适配的基础上，增加 Windows/LAN 与服务器双模式，以及 DSH、ZCode、WorkBuddy 只读适配。详见 [扩展与分支维护说明](docs/fork-development.md)。定制改动仅在功能分支，`main` 跟踪上游。
+
 在手机上实时掌握 Mac 本地 AI 编程助手（**Codex CLI / Desktop**、**Antigravity 含子 Agent / Swarm** 与 **Claude Code**）的运行状态——**全程严格只读，不开放任何远程控制通路**。当 Agent 等待人工审批、发生失败或完成回合时，你可以在手机总览、通知 / Android 17 Live Updates 超级岛与桌面 Glance 小组件中查看脱敏后的项目进展、细粒度活动态与本地配额窗口。
 
 ---

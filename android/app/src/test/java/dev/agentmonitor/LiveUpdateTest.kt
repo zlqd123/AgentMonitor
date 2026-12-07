@@ -139,7 +139,7 @@ class LiveUpdateTest {
             buildLiveUpdateChips(snapshot, TransportState.CONNECTED, LiveUpdateTextMode.FOCUS_LABEL).single()
         val history = mixed.runs.filter { it.workState == WorkState.COMPLETED || it.workState == WorkState.TURN_ENDED }
         for (source in Source.entries) {
-            val prefix = if (source == Source.ANTIGRAVITY) "AG" else "CX"
+            val prefix = when (source) { Source.ANTIGRAVITY -> "AG"; Source.CODEX_CLI, Source.CODEX_DESKTOP -> "CX"; Source.CLAUDE_CODE -> "CC"; Source.DSH -> "DSH"; Source.ZCODE -> "ZC"; Source.WORKBUDDY -> "WB"; Source.UNKNOWN -> "?" }
             for ((state, label) in listOf(WorkState.RUNNING to "运行", WorkState.FAILED to "失败",
                 WorkState.AWAITING_REPLY to "待答", WorkState.APPROVAL_REQUESTED to "待批")) {
                 val run = mixed.runs.single { it.workState == state }.copy(source = source)

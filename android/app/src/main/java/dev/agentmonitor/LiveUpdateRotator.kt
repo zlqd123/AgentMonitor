@@ -124,7 +124,7 @@ private fun focusLabel(snapshot: MonitorSnapshot, items: List<PendingItem>): Str
         else -> return null
     }
     if (run == null) return null
-    val source = if (run.source == Source.ANTIGRAVITY) "AG" else "CX"
+    val source = sourceMark(run.source)
     return "$source $label"
 }
 

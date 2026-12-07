@@ -61,6 +61,7 @@ internal data class OverviewRunUiModel(
     val isLastChild: Boolean,
     val ancestorGuides: List<Boolean>,
     val highlight: RunHighlight?,
+    val sourceMark: String = "",
 )
 
 internal fun buildOverviewRunUiModel(
@@ -85,6 +86,7 @@ internal fun buildOverviewRunUiModel(
         workState = run.workState,
         stateBadgeText = "${DisplayMapper.workSymbol(run.workState)} ${DisplayMapper.work(run.workState)}",
         sourceLabel = DisplayMapper.source(run.source),
+        sourceMark = sourceMark(run.source),
         observedLabel = waitLabel ?: compactObservedTime(run.stateObservedAt, today, zoneId),
         isWaitingLabel = waitLabel != null,
         worktreeAlias = run.worktreeId?.let(DisplayMapper::alias),

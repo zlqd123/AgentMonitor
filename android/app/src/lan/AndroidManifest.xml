@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- Arbitrary user-configured origins require the platform cleartext gate;
+         RelayConfig and the authenticated request builder restrict the actual origin. -->
+    <application
+        android:networkSecurityConfig="@xml/lan_network_security_config"
+        tools:replace="android:networkSecurityConfig" />
+</manifest>

@@ -2,15 +2,14 @@
 from __future__ import annotations
 
 import argparse
-import ipaddress
-import os
 from pathlib import Path
 import re
-import stat
 import sys
 from urllib.parse import quote, unquote, urlsplit
 
 from collector.redactor import sanitize_display_text
+from collector.platform_support import read_private_bytes
+from shared.transport import TransportPolicy
 
 PAIRING_SCHEME = "agentmonitor"
 PAIRING_HOST = "pair"
@@ -25,7 +24,6 @@ MAX_QR_BYTES = 271
 _MAX_SECRET_FILE_BYTES = 1024
 _DEFAULT_STATE_DIR = Path("Library/Application Support/AgentMonitor-P0")
 _PERCENT_ESCAPE = re.compile(r"%(?![0-9A-Fa-f]{2})")
-_HOST_LABEL = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 
 # ISO/IEC 18004 Table 9 (ECC-L, Versions 1..10):
 # version: (total_cw, ec_len, g1_n, g1_data, g2_n, g2_data, align_centers)
@@ -63,45 +61,18 @@ def _has_unsafe_uri_char(value: str) -> bool:
     )
 
 
-def _validate_host(host: str) -> bool:
-    if not host or len(host) > 253 or host.startswith(".") or host.endswith("."):
-        return False
-    if ":" in host:
-        try:
-            ipaddress.IPv6Address(host)
-            return True
-        except ValueError:
-            return False
-    return all(_HOST_LABEL.fullmatch(part) for part in host.split("."))
+def _validate_relay_url(relay_url: str, *, allow_events_path: bool = False,
+                        allow_lan_http: bool = False) -> str:
+    # Preserve the original server pairing loopback rule (127.0.0.1 only).
+    return TransportPolicy(allow_lan_http).validate_origin(
+        relay_url, allow_events_path=allow_events_path, loopback_hosts=("127.0.0.1",),
+    )
 
 
-def _validate_relay_url(relay_url: str, *, allow_events_path: bool = False) -> str:
-    if not isinstance(relay_url, str) or not relay_url or _has_unsafe_uri_char(relay_url) or "?" in relay_url or "#" in relay_url:
-        raise ValueError("Invalid relay URL: control characters, whitespace, query, and fragment are forbidden")
-    parsed = urlsplit(relay_url)
-    scheme = parsed.scheme.lower()
-    if scheme not in ("https", "http"):
-        raise ValueError("Invalid relay URL: only https:// or http://127.0.0.1[:port] is allowed")
-    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
-        raise ValueError("Invalid relay URL: userinfo is forbidden")
-    if parsed.netloc.endswith(":"):
-        raise ValueError("Invalid relay URL port")
-    try:
-        port = parsed.port
-    except ValueError as exc:
-        raise ValueError("Invalid relay URL port") from exc
-    if port is not None and not (1 <= port <= 65535):
-        raise ValueError("Invalid relay URL port")
-    host = parsed.hostname
-    if not host or not _validate_host(host):
-        raise ValueError("Invalid relay URL host")
-    if scheme == "http" and host != "127.0.0.1":
-        raise ValueError("Invalid relay URL: plain HTTP is restricted to http://127.0.0.1[:port]")
-    if parsed.path not in (("", "/", "/api/v1/events") if allow_events_path else ("", "/")):
-        raise ValueError("Invalid relay URL: path must be empty or root '/'")
-    host_display = f"[{host}]" if ":" in host else host
-    port_suffix = "" if port is None or port == (443 if scheme == "https" else 80) else f":{port}"
-    return f"{scheme}://{host_display}{port_suffix}"
+def _validate_scheme(scheme: str) -> str:
+    if scheme not in (PAIRING_SCHEME, "agentmonitorlan"):
+        raise ValueError("Pairing scheme must be agentmonitor or agentmonitorlan")
+    return scheme
 
 
 def _validate_viewer_token(viewer_token: str) -> str:
@@ -124,9 +95,11 @@ def mask_token(token: str) -> str:
     return f"**** (len={len(token)})" if len(token) <= 8 else f"{token[:2]}****{token[-2:]} (len={len(token)})"
 
 
-def build_pairing_uri(relay_url: str, viewer_token: str, *, label: str | None = None) -> str:
-    """Build a canonical read-only agentmonitor://pair deep-link URI."""
-    normalized_url = _validate_relay_url(relay_url)
+def build_pairing_uri(relay_url: str, viewer_token: str, *, label: str | None = None,
+                      scheme: str = PAIRING_SCHEME, allow_lan_http: bool = False) -> str:
+    """Build a read-only deep link; LAN transport and scheme are explicit options."""
+    scheme = _validate_scheme(scheme)
+    normalized_url = _validate_relay_url(relay_url, allow_lan_http=allow_lan_http)
     token = _validate_viewer_token(viewer_token)
     if label is not None and not isinstance(label, str):
         raise ValueError("Label must be a string or None")
@@ -134,16 +107,18 @@ def build_pairing_uri(relay_url: str, viewer_token: str, *, label: str | None = 
     params = [f"v={PAIRING_VERSION}", f"url={quote(normalized_url, safe='')}", f"token={quote(token, safe='')}"]
     if clean_label:
         params.append(f"label={quote(clean_label, safe='')}")
-    return f"{PAIRING_SCHEME}://{PAIRING_HOST}?" + "&".join(params)
+    return f"{scheme}://{PAIRING_HOST}?" + "&".join(params)
 
 
-def parse_pairing_uri(uri: str) -> dict[str, object]:
-    """Strictly parse and validate an agentmonitor://pair deep-link URI."""
+def parse_pairing_uri(uri: str, *, scheme: str = PAIRING_SCHEME,
+                      allow_lan_http: bool = False) -> dict[str, object]:
+    """Parse only the explicitly selected pairing scheme and transport policy."""
+    scheme = _validate_scheme(scheme)
     if not isinstance(uri, str) or not uri or _has_unsafe_uri_char(uri):
         raise ValueError("Invalid pairing URI")
     parsed = urlsplit(uri)
-    if parsed.scheme.lower() != PAIRING_SCHEME or parsed.netloc.lower() != PAIRING_HOST:
-        raise ValueError("Pairing URI must start with agentmonitor://pair")
+    if parsed.scheme.lower() != scheme or parsed.netloc.lower() != PAIRING_HOST:
+        raise ValueError(f"Pairing URI must start with {scheme}://pair")
     if parsed.username is not None or parsed.password is not None or parsed.path not in ("", "/"):
         raise ValueError("Invalid pairing URI authority or path")
     if parsed.fragment or not parsed.query:
@@ -171,7 +146,7 @@ def parse_pairing_uri(uri: str) -> dict[str, object]:
         raise ValueError("Unsupported pairing URI version; expected v=1")
     if "url" not in params or "token" not in params:
         raise ValueError("Pairing URI requires both url and token parameters")
-    relay_url = _validate_relay_url(params["url"])
+    relay_url = _validate_relay_url(params["url"], allow_lan_http=allow_lan_http)
     viewer_token = _validate_viewer_token(params["token"])
     raw_label = params.get("label")
     if raw_label is not None and any(
@@ -384,25 +359,7 @@ def render_qr_ascii(data: str, *, border: int = 4, invert: bool = True) -> str:
 
 
 def _read_private_file(path: Path, *, label: str) -> str:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    try:
-        fd = os.open(path, flags)
-    except OSError as exc:
-        raise ValueError(f"Cannot safely open {label}") from exc
-    fh = None
-    try:
-        st = os.fstat(fd)
-        if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid()
-                or st.st_mode & 0o077 or st.st_size > _MAX_SECRET_FILE_BYTES):
-            raise ValueError(f"Unsafe {label} permissions, ownership, or size (require 0600 regular file)")
-        fh = os.fdopen(fd, "rb")
-        with fh:
-            raw = fh.read(_MAX_SECRET_FILE_BYTES + 1)
-    finally:
-        if fh is None:
-            os.close(fd)
-    if len(raw) > _MAX_SECRET_FILE_BYTES:
-        raise ValueError(f"Oversized {label}")
+    raw = read_private_bytes(path, max_bytes=_MAX_SECRET_FILE_BYTES, label=label)
     try:
         lines = [line.strip() for line in raw.decode("utf-8").splitlines() if line.strip()]
     except UnicodeDecodeError as exc:
@@ -417,24 +374,28 @@ def main(argv: list[str] | None = None) -> int:
         prog="python -m collector.pairing",
         description="Generate a read-only Agent Monitor pairing QR code without exposing tokens in argv.",
     )
-    parser.add_argument("--endpoint", help="Relay origin URL (https://... or http://127.0.0.1[:port])")
-    parser.add_argument("--endpoint-file", type=Path, default=None, help="Private 0600 relay-endpoint file")
-    parser.add_argument("--token-file", type=Path, required=True, help="Private 0600 read-only viewer token file")
+    parser.add_argument("--endpoint", help="Relay HTTP or HTTPS origin URL")
+    parser.add_argument("--endpoint-file", type=Path, default=None, help="Private owner-only relay-endpoint file")
+    parser.add_argument("--token-file", type=Path, required=True, help="Private owner-only read-only viewer token file")
+    parser.add_argument("--scheme", choices=(PAIRING_SCHEME, "agentmonitorlan"), default=PAIRING_SCHEME)
+    parser.add_argument("--allow-lan-http", action="store_true", help="Explicitly allow non-loopback HTTP for a trusted LAN")
     parser.add_argument("--label", default=None, help="Optional display label (max 40 sanitized chars)")
     parser.add_argument("--no-qr", action="store_true", help="Print masked diagnostics only without QR code")
     parser.add_argument("--light-bg", action="store_true", help="Render non-inverted QR blocks for light terminals")
     args = parser.parse_args(argv)
     try:
         if args.endpoint is not None:
-            relay_url = _validate_relay_url(args.endpoint)
+            relay_url = _validate_relay_url(args.endpoint, allow_lan_http=args.allow_lan_http)
         else:
             endpoint_file = args.endpoint_file or (Path.home() / _DEFAULT_STATE_DIR / "relay-endpoint")
             relay_url = _validate_relay_url(
                 _read_private_file(endpoint_file, label="relay-endpoint file"), allow_events_path=True,
+                allow_lan_http=args.allow_lan_http,
             )
         viewer_token = _validate_viewer_token(_read_private_file(args.token_file, label="viewer token file"))
-        uri = build_pairing_uri(relay_url, viewer_token, label=args.label)
-        parsed = parse_pairing_uri(uri)
+        options = dict(scheme=args.scheme, allow_lan_http=args.allow_lan_http)
+        uri = build_pairing_uri(relay_url, viewer_token, label=args.label, **options)
+        parsed = parse_pairing_uri(uri, **options)
         print("Agent Monitor 只读配对诊断 (--no-qr)" if args.no_qr else "Agent Monitor 只读配对二维码")
         print(f"  Relay: {parsed['relay_url']}\n  Token: {mask_token(viewer_token)}")
         if parsed["label"]:

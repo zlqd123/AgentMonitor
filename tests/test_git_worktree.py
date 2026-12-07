@@ -357,11 +357,12 @@ def test_rejects_symlinks_fifo_oversized_nul_and_permission_error(tmp_path):
             (c_i / "worktrees").symlink_to(real_w)
         assert resolve_git_worktree(str(wt_i)) is None
 
-    # FIFO, oversized, NUL byte, invalid UTF-8
-    fifo_dir = tmp_path / "fifo_dir"
-    fifo_dir.mkdir()
-    os.mkfifo(fifo_dir / ".git")
-    assert resolve_git_worktree(str(fifo_dir)) is None
+    # FIFO is POSIX-only; all other malformed metadata checks run on Windows too.
+    if hasattr(os, "mkfifo"):
+        fifo_dir = tmp_path / "fifo_dir"
+        fifo_dir.mkdir()
+        os.mkfifo(fifo_dir / ".git")
+        assert resolve_git_worktree(str(fifo_dir)) is None
 
     for name, raw in (("big", b"gitdir: " + b"a" * 5000 + b"\n"),
                       ("nul", b"gitdir: /tmp/x\x00y\n"),
@@ -372,7 +373,8 @@ def test_rejects_symlinks_fifo_oversized_nul_and_permission_error(tmp_path):
         assert resolve_git_worktree(str(d)) is None
 
     # PermissionError on nested subdir must not climb past unreadable subdir into outer worktree
-    if os.geteuid() != 0:
+    # POSIX mode denial has no Windows chmod equivalent; keep remaining checks portable.
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
         locked = real_wt / "locked_sub"
         locked.mkdir()
         try:
@@ -386,6 +388,7 @@ def test_rejects_symlinks_fifo_oversized_nul_and_permission_error(tmp_path):
         assert resolve_git_worktree(bad) is None
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Existing macOS launcher requires the fixed POSIX /usr/bin/jq executable")
 def test_launcher_adapter_and_real_git_worktree_add_smoke(tmp_path):
     git_bin = shutil.which("git")
     assert git_bin is not None

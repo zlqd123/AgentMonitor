@@ -80,6 +80,9 @@ enum class Source(internal val wireName: String) {
     @SerialName("codex_desktop") CODEX_DESKTOP("codex_desktop"),
     @SerialName("antigravity") ANTIGRAVITY("antigravity"),
     @SerialName("claude_code") CLAUDE_CODE("claude_code"),
+    @SerialName("dsh") DSH("dsh"),
+    @SerialName("zcode") ZCODE("zcode"),
+    @SerialName("workbuddy") WORKBUDDY("workbuddy"),
     @SerialName("unknown") UNKNOWN("unknown"),
 }
 

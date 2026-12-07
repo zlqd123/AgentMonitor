@@ -23,7 +23,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
-                    android:scheme="agentmonitor"
+                    android:scheme="${pairingScheme}"
                     android:host="pair" />
             </intent-filter>
         </activity>

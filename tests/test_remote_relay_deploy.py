@@ -17,6 +17,7 @@ import websockets
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from collector.platform_support import ensure_private_directory, write_private_file
 from collector.outbox import Outbox
 from collector.redactor import Redactor
 from collector.sender import Sender, http_transport, resolve_endpoint, validate_endpoint
@@ -38,10 +39,7 @@ verifier = _load_verifier()
 
 
 def _private_dir(tmp_path, name="state"):
-    d = tmp_path / name
-    d.mkdir(mode=0o700)
-    d.chmod(0o700)
-    return d
+    return ensure_private_directory(tmp_path / name)
 
 
 def test_resolve_endpoint_uses_cli_when_override_absent_or_memory(tmp_path):
@@ -54,8 +52,7 @@ def test_resolve_endpoint_uses_cli_when_override_absent_or_memory(tmp_path):
 def test_resolve_endpoint_accepts_private_0600_https_override(tmp_path):
     state = _private_dir(tmp_path)
     override = state / "relay-endpoint"
-    override.write_text("https://monitor.example.com/api/v1/events\n", encoding="utf-8")
-    override.chmod(0o600)
+    write_private_file(override, "https://monitor.example.com/api/v1/events\n")
     assert resolve_endpoint(
         "http://127.0.0.1:8765/api/v1/events", state / "outbox.sqlite",
     ) == "https://monitor.example.com/api/v1/events"
@@ -85,12 +82,12 @@ def test_validate_endpoint_and_override_reject_unsafe_urls_and_ports(tmp_path, b
         http_transport(bad_url)
     state = _private_dir(tmp_path)
     override = state / "relay-endpoint"
-    override.write_text(bad_url + "\n", encoding="utf-8")
-    override.chmod(0o600)
+    write_private_file(override, bad_url + "\n")
     with pytest.raises(ValueError):
         resolve_endpoint("http://127.0.0.1:8765/api/v1/events", state / "outbox.sqlite")
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX uid/mode/FIFO checks; Windows DACL and reparse equivalents are in test_windows_lan")
 def test_resolve_endpoint_fail_closed_on_parent_symlink_bad_perms_uid_broken_link_dir_and_fifo(tmp_path, monkeypatch):
     default = "http://127.0.0.1:8765/api/v1/events"
 

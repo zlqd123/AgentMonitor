@@ -221,6 +221,7 @@ def test_claude_patch_plan_matches_adapter_events():
     assert set(plan["matcher_events"]) == {"PreToolUse", "PostToolUse", "PermissionRequest"}
 
 
+@pytest.mark.skipif(os.name == "nt", reason="macOS hook installation uses POSIX shell commands, file modes and directory fsync")
 def test_installer_preserves_existing_settings_idempotent_install_uninstall_and_rollback(tmp_path):
     settings = tmp_path / "settings.json"
     original_obj = {
@@ -348,6 +349,7 @@ def test_installer_rejects_symlinks_and_corrupt_json(tmp_path):
         install_claude_hooks(array_json, cmd, apply=True)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="macOS hook installation uses POSIX shell commands, file modes and directory fsync")
 def test_installer_cli_defaults_to_dry_run_and_applies_only_with_flag(tmp_path, capsys):
     target = tmp_path / "claude-settings.json"
     target.write_text('{"theme": "dark"}\n', encoding="utf-8")
@@ -380,6 +382,7 @@ def test_installer_cli_defaults_to_dry_run_and_applies_only_with_flag(tmp_path, 
     assert target.read_text(encoding="utf-8") == '{"theme": "dark"}\n'
 
 
+@pytest.mark.skipif(os.name == "nt", reason="macOS hook installation uses POSIX shell commands, file modes and directory fsync")
 def test_installer_fresh_file_and_spaced_paths(tmp_path):
     target = tmp_path / "nested dir" / "settings.json"
     repo_with_spaces = tmp_path / "Agent Monitor Repo"

@@ -143,15 +143,25 @@ internal fun OverviewRunCard(
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                 )
-                Text(
-                    model.sourceLabel,
-                    Modifier.background(sourceFill, compactChipShape)
-                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                    color = colors.textSecondary,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                )
+                Row(
+                    Modifier.background(sourceFill, compactChipShape).padding(horizontal = 7.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (model.sourceMark.isNotEmpty()) Text(
+                        model.sourceMark,
+                        color = colors.textTertiary,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontFamily = FontFamily.Monospace),
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        model.sourceLabel,
+                        color = colors.textSecondary,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
                 model.worktreeAlias?.let { WorktreeTag(it) }
                 model.disambiguation?.let { disambiguation ->
                     Text(

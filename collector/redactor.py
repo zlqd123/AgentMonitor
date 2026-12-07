@@ -130,13 +130,17 @@ def _read_regular_text(path, limit=_MAX_GIT_META_BYTES):
     """Read a small regular non-symlink file safely, returning (text, stat_result) or (None, None)."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
+        before = os.lstat(path)
+        if not stat.S_ISREG(before.st_mode) or getattr(before, "st_file_attributes", 0) & 0x400:
+            return None, None
         fd = os.open(path, flags)
     except OSError:
         return None, None
     fh = None
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
+        if (not stat.S_ISREG(st.st_mode) or st.st_size > limit
+                or (st.st_dev, st.st_ino) != (before.st_dev, before.st_ino)):
             return None, None
         fh = os.fdopen(fd, "rb")
         with fh:
@@ -193,7 +197,7 @@ def _same_dir(a, b):
 def _resolve_non_symlink_dir(candidate):
     try:
         st = os.lstat(candidate)
-        if not stat.S_ISDIR(st.st_mode):
+        if not stat.S_ISDIR(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400:
             return None
         return candidate.resolve(strict=True)
     except (OSError, ValueError):
@@ -202,8 +206,9 @@ def _resolve_non_symlink_dir(candidate):
 
 def resolve_git_worktree(cwd):
     """Pure read-only detection of standard Git linked worktrees without spawning git."""
-    if (not isinstance(cwd, str) or not cwd.startswith("/") or cwd.startswith("//")
-            or "://" in cwd or "\\" in cwd or "\x00" in cwd):
+    if (not isinstance(cwd, str) or not Path(cwd).is_absolute()
+            or cwd.startswith(("//", "\\\\")) or "://" in cwd or "\x00" in cwd
+            or (os.name != "nt" and "\\" in cwd)):
         return None
     start = Path(cwd)
     if ".." in start.parts:
@@ -348,7 +353,7 @@ class Redactor:
         mapping = {}
         workspaces = _as_dict(self.config.get("workspaces"))
         for key, value in workspaces.items():
-            if not isinstance(key, str) or not key.startswith("/") or "\x00" in key or not isinstance(value, dict):
+            if not isinstance(key, str) or not Path(key).is_absolute() or "\x00" in key or not isinstance(value, dict):
                 continue
             inode = _dir_inode(key)
             if inode is not None and inode not in mapping:

@@ -38,9 +38,11 @@ internal fun SettingsRelayConnectionCard(
     onStop: () -> Unit,
 ) {
     val context = LocalContext.current
-    val inputError = if (BuildConfig.DEBUG) {
-        "请输入 HTTPS 中继地址或调试回环地址，并填写只读 Token。"
-    } else "请输入 HTTPS 中继地址，并填写只读 Token。"
+    val inputError = when {
+        BuildConfig.ALLOW_LAN_HTTP -> "请输入 HTTP 或 HTTPS 中继根地址，并填写只读 Token。"
+        BuildConfig.DEBUG -> "请输入 HTTPS 中继地址或调试回环地址，并填写只读 Token。"
+        else -> "请输入 HTTPS 中继地址，并填写只读 Token。"
+    }
 
     V3GroupedCard {
         Column(
@@ -76,7 +78,8 @@ internal fun SettingsRelayConnectionCard(
             )
             SoftFilledField(
                 draft.baseUrl, draft::updateBaseUrl, label = "中继地址", enabled = !active,
-                placeholder = "https://relay.example.com", keyboardType = KeyboardType.Uri,
+                placeholder = if (BuildConfig.ALLOW_LAN_HTTP) "http://relay.example.com:8765" else "https://relay.example.com",
+                keyboardType = KeyboardType.Uri,
             )
             SoftFilledField(
                 draft.token, draft::updateToken, label = "只读 Token", password = true, enabled = !active,
@@ -164,8 +167,8 @@ internal fun PairingImportControls(
                 draft.pairingInput = it
                 draft.pairingError = null
             },
-            label = "配对链接（agentmonitor://pair?...）",
-            placeholder = "agentmonitor://pair?v=1&url=https%3A%2F%2F...",
+            label = "配对链接（${BuildConfig.PAIRING_SCHEME}://pair?...）",
+            placeholder = "${BuildConfig.PAIRING_SCHEME}://pair?v=1&url=https%3A%2F%2F...",
             keyboardType = KeyboardType.Uri,
         )
         MonitorActionButton(

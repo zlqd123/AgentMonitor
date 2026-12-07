@@ -11,6 +11,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from collector.platform_support import ensure_private_directory, read_private_bytes, write_private_file
+
 from collector.pairing import (
     MAX_QR_BYTES,
     _MASK_PREDICATES,
@@ -287,14 +289,13 @@ def test_qr_encoder_handles_real_pairing_uri_and_rejects_overflow():
 
 
 def test_cli_reads_0600_files_renders_qr_and_never_leaks_token(tmp_path, capsys):
+    tmp_path = ensure_private_directory(tmp_path / "private")
     secret = "SecretViewerToken_9876543210!"
     token_file = tmp_path / "viewer-token"
-    token_file.write_text(secret + "\n", encoding="utf-8")
-    token_file.chmod(0o600)
+    write_private_file(token_file, secret + "\n")
 
     endpoint_file = tmp_path / "relay-endpoint"
-    endpoint_file.write_text("https://monitor.example.com/api/v1/events\n", encoding="utf-8")
-    endpoint_file.chmod(0o600)
+    write_private_file(endpoint_file, "https://monitor.example.com/api/v1/events\n")
 
     rc = main(["--endpoint-file", str(endpoint_file), "--token-file", str(token_file), "--label", "Dev Mac"])
     out, err = capsys.readouterr()
@@ -326,18 +327,23 @@ def test_cli_rejects_insecure_token_file_and_hides_secret_on_error(tmp_path, cap
     assert rc == 2 and "0600" in err and secret not in err
 
     # Reject symlink token file.
-    real_tok = tmp_path / "real-token"
-    real_tok.write_text("valid_secret_token_9999\n", encoding="utf-8")
-    real_tok.chmod(0o600)
+    real_dir = ensure_private_directory(tmp_path / "private-real")
+    real_tok = real_dir / "real-token"
+    write_private_file(real_tok, "valid_secret_token_9999\n")
     sym_tok = tmp_path / "sym-token"
     sym_tok.symlink_to(real_tok)
     rc_sym = main(["--endpoint", "https://monitor.example.com", "--token-file", str(sym_tok)])
     _, err_sym = capsys.readouterr()
     assert rc_sym == 2 and "valid_secret_token_9999" not in err_sym
 
-    # Invalid token content never echoes plaintext to stderr.
-    token_file.chmod(0o600)
-    assert stat.S_IMODE(os.stat(token_file).st_mode) == 0o600
+    # Invalid token content never echoes plaintext to stderr. Recreate it with
+    # actual owner-only permissions; chmod does not implement Windows DACLs.
+    private_dir = ensure_private_directory(tmp_path / "private-invalid")
+    token_file = private_dir / "viewer-token"
+    write_private_file(token_file, secret + "\n")
+    assert read_private_bytes(token_file, max_bytes=1024).decode().strip() == secret
+    if os.name != "nt":
+        assert stat.S_IMODE(os.stat(token_file).st_mode) == 0o600
     rc_bad = main(["--endpoint", "https://monitor.example.com", "--token-file", str(token_file)])
     _, err_bad = capsys.readouterr()
     assert rc_bad == 2 and secret not in err_bad
@@ -354,9 +360,9 @@ def test_pairing_rejects_collector_write_token_prefix_and_accepts_viewer_prefix(
     parsed = parse_pairing_uri(uri)
     assert parsed["viewer_token"] == "amv_readonly_token_9999" and parsed["label"] == "Studio"
 
-    bad_file = tmp_path / "collector.secret"
-    bad_file.write_text("amc_never_leak_this_write_key\n", encoding="utf-8")
-    bad_file.chmod(0o600)
+    private_dir = ensure_private_directory(tmp_path / "private-write-key")
+    bad_file = private_dir / "collector.secret"
+    write_private_file(bad_file, "amc_never_leak_this_write_key\n")
     rc = main(["--endpoint", "https://monitor.example.com", "--token-file", str(bad_file)])
     _, err = capsys.readouterr()
     assert rc == 2 and "amc_*" in err and "amc_never_leak_this_write_key" not in err

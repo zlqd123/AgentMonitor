@@ -1,0 +1,8 @@
+{
+  "hooks": {
+    "TaskCompleted": [{"hooks": [{"type": "command", "command": "\"@PYTHON_ABSOLUTE@\" -IB \"@OBSERVER_ABSOLUTE@\" \"@OUTBOX_ABSOLUTE@\" \"@MAPPING_ABSOLUTE@\"", "timeout": 2}]}],
+    "PermissionRequest": [{"hooks": [{"type": "command", "command": "\"@PYTHON_ABSOLUTE@\" -IB \"@OBSERVER_ABSOLUTE@\" \"@OUTBOX_ABSOLUTE@\" \"@MAPPING_ABSOLUTE@\"", "timeout": 2}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "\"@PYTHON_ABSOLUTE@\" -IB \"@OBSERVER_ABSOLUTE@\" \"@OUTBOX_ABSOLUTE@\" \"@MAPPING_ABSOLUTE@\"", "timeout": 2}]}],
+    "SessionEnd": [{"hooks": [{"type": "command", "command": "\"@PYTHON_ABSOLUTE@\" -IB \"@OBSERVER_ABSOLUTE@\" \"@OUTBOX_ABSOLUTE@\" \"@MAPPING_ABSOLUTE@\"", "timeout": 2}]}]
+  }
+}

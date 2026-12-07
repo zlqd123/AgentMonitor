@@ -1,0 +1,103 @@
+name: Fork compatibility
+
+on:
+  push:
+    branches: ['feat/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-compat-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  portable:
+    name: Python ${{ matrix.python }} on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+        python: ['3.10', '3.12']
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: '1'
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -e ".[relay,dev]"
+      - name: Source, bridge, relay and deployment regression
+        run: >-
+          python -m pytest tests/test_extended_sources.py tests/test_new_adapters.py
+          tests/test_dsh_adapter.py tests/test_dsh_bridge.py tests/test_windows_lan.py
+          tests/test_reducer.py tests/test_relay.py tests/test_pairing.py
+          tests/test_remote_relay_deploy.py -q
+      - run: python scripts/android_test_harness.py --self-check
+      - run: python scripts/check_public_export.py
+
+  macos:
+    name: Existing macOS collector and Antigravity regression
+    runs-on: macos-15
+    env:
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e ".[relay,dev]"
+      - run: python -m pytest tests/ -q
+
+  dsh:
+    name: DSH privacy, bounded recovery and ACK protocol
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e ".[dev]"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test integrations/dsh/*.test.js
+      - name: Verify bundle file list without installation
+        working-directory: integrations/dsh
+        run: npm pack --dry-run --json
+
+  android:
+    name: Server and LAN Android builds
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Check official wrapper
+        run: echo "621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8  android/gradle/wrapper/gradle-wrapper.jar" | sha256sum -c -
+      - name: Install required official Android SDK
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.2" "build-tools;36.0.0" "platform-tools"
+      - name: Test and build both deployment variants
+        run: >-
+          ./android/gradlew -p android --no-daemon
+          :app:checkReleaseAarMetadata :app:checkLanReleaseAarMetadata
+          :app:testDebugUnitTest :app:testLanDebugUnitTest
+          :app:assembleDebug :app:assembleRelease
+          :app:assembleLanDebug :app:assembleLanRelease
+      - name: Upload APKs and test reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-and-lan-apks
+          path: |
+            android/app/build/outputs/apk/**/*.apk
+            android/app/build/reports/tests/**
+          if-no-files-found: error
+          retention-days: 14

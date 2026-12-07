@@ -8,11 +8,13 @@ import plistlib
 import runpy
 import stat
 import subprocess
+import sys
 from threading import Event
 
 import pytest
 
 PLAN = Path(__file__).resolve().parents[1] / "collector/install_plan"
+pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="macOS launchd deployment plan requires plutil plus POSIX fcntl, uid, modes and directory fsync")
 CONFIG = b'# private pre-existing settings\r\n[features]\r\nhooks = true\r\n'
 
 

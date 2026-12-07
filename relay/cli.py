@@ -10,12 +10,20 @@ import httpx
 import uvicorn
 
 from . import create_app
+from shared.transport import TransportPolicy
 
 _MAX_SECRET_FILE_BYTES = 16384
 
 
 def read_secret_file(path_str: str, *, label: str) -> str:
     """Read a bounded UTF-8 secret file via a single fd (supports Docker /run/secrets mounts)."""
+    if os.name == "nt":
+        from collector.platform_support import read_private_bytes
+        raw = read_private_bytes(path_str, max_bytes=_MAX_SECRET_FILE_BYTES, label=label)
+        try:
+            return raw.decode("utf-8").strip()
+        except UnicodeDecodeError:
+            raise ValueError(f"{label} file must be valid UTF-8") from None
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
     try:
         fd = os.open(path_str, flags)
@@ -69,22 +77,18 @@ def parse_viewer_tokens(raw: str | None) -> list[str]:
     return tokens
 
 
-def credential_endpoint(value: str) -> httpx.URL:
-    """Validate the URL with the same parser that will send the bearer."""
+def credential_endpoint(value: str, *, allow_lan_http: bool = False) -> httpx.URL:
+    """Validate raw input before the sending parser can normalize it."""
+    TransportPolicy(allow_lan_http).validate_endpoint(value)
     try:
-        url = httpx.URL(value)
+        return httpx.URL(value)
     except httpx.InvalidURL:
         raise ValueError("Invalid relay endpoint") from None
-    if (not url.host or url.scheme not in ("http", "https") or url.userinfo
-            or any(c in value for c in ("?", "#", "\\"))
-            or "@" in value.split("://", 1)[-1].split("/", 1)[0]
-            or (url.scheme == "http" and url.host not in ("localhost", "127.0.0.1", "::1"))):
-        raise ValueError("Expected HTTPS or local test HTTP endpoint without credentials, query or fragment")
-    return url
 
 
-def build_write_client(url: str, token: str) -> httpx.Client:
-    return httpx.Client(base_url=credential_endpoint(url), headers={"Authorization": f"Bearer {token}"},
+def build_write_client(url: str, token: str, *, allow_lan_http: bool = False) -> httpx.Client:
+    return httpx.Client(base_url=credential_endpoint(url, allow_lan_http=allow_lan_http),
+                        headers={"Authorization": f"Bearer {token}"},
                         trust_env=False, follow_redirects=False)
 
 
@@ -100,6 +104,7 @@ def main():
     replay = subparsers.add_parser("replay")
     replay.add_argument("paths", nargs="*", type=Path)
     replay.add_argument("--url", default="http://127.0.0.1:8765")
+    replay.add_argument("--allow-lan-http", action="store_true", help="Explicitly allow a non-loopback LAN HTTP relay")
     replay.add_argument("--live", action="store_true", help="Honor fixture alert eligibility")
     args = parser.parse_args()
 
@@ -129,7 +134,7 @@ def main():
     if not paths:
         parser.error("No fixtures found")
     try:
-        client = build_write_client(args.url, collector)
+        client = build_write_client(args.url, collector, allow_lan_http=args.allow_lan_http)
     except ValueError as exc:
         parser.error(str(exc))
     with client:

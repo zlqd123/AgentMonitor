@@ -1,0 +1,1 @@
+{"meta":{"title":"AgentMonitor 只读桥接","description":"将 DSH 回合、工具和审批的白名单元数据写入本地 AgentMonitor SQLite 队列，不审批、不代答、不执行命令。需配置 Python、队列数据库和映射文件；配置前默认关闭。每个活动会话最多回放最近 4096 条观察记录，溢出会报告。Android 配对由 AgentMonitor 管理。"}}

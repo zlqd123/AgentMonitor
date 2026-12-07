@@ -1,5 +1,5 @@
 """Transactional, bounded SQLite FIFO. Network I/O never holds a writer lock."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 import json
 import re
@@ -242,7 +242,22 @@ class Outbox:
         return ident, resolved_turn, raw_sid, payload
 
     def observe_hook(self, identity, kind, *, turn=None, request=None, error=None, new_turn=False,
-                     raw_session_id=None):
+                     raw_session_id=None, observation_id=None, is_replay=False):
+        if not isinstance(is_replay, bool):
+            raise ValueError("Replay flag must be boolean")
+        kwargs = dict(turn=turn, request=request, error=error, new_turn=new_turn,
+                      raw_session_id=raw_session_id, is_replay=is_replay)
+        if observation_id is not None:
+            from .outbox_support import observe_once
+            return observe_once(self, identity, kind, observation_id, kwargs)
+        return self._observe_hook(identity, kind, **kwargs)
+
+    def quarantine_many(self, event_ids, *, status):
+        from .outbox_support import quarantine_many
+        return quarantine_many(self, event_ids, status=status)
+
+    def _observe_hook(self, identity, kind, *, turn=None, request=None, error=None, new_turn=False,
+                      raw_session_id=None, _inside_transaction=False, is_replay=False):
         """Serialize fallback turn boundaries and freeze first-seen identity across CLI calls."""
         run = identity["run_id"]
         display = {k: identity[k] for k in DISPLAY_FIELDS if identity.get(k) is not None}
@@ -270,9 +285,11 @@ class Outbox:
             pre_row, kind, turn, request, error, new_turn,
         )
         pre_event = self._make_envelope(kind, pre_payload)
+        if is_replay:
+            pre_event["is_replay"] = True
         pre_body = self._prepare_event(pre_event)
 
-        with self.transaction():
+        with nullcontext() if _inside_transaction else self.transaction():
             row = self.db.execute(
                 "SELECT identity,turn,closed,last_active_at,state,raw_session_id FROM hook_sessions WHERE run=?",
                 (run,),

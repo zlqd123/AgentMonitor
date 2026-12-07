@@ -8,6 +8,8 @@
 
 # Agent Monitor
 
+> Fork development: Windows/LAN and server deployments coexist, with read-only DSH, ZCode and WorkBuddy adapters and preserved Antigravity support. See the [fork guide and branch policy](docs/fork-development.md). Custom changes stay on the feature branch; `main` tracks upstream.
+
 Track long-running local AI coding agents (**Codex CLI / Desktop**, **Antigravity / Swarm**, and **Claude Code**) from your Android phone — **without exposing a remote control plane**. When an agent waits for approval, hits a failure, or finishes a turn, you get sanitized run status, live activity state, and local quota windows on your overview deck, Android 17 Live Updates notifications, and Glance home-screen widgets.
 
 ---

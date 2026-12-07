@@ -1,0 +1,13 @@
+{
+  "name": "@agentmonitor/dsh-readonly",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Read-only DSH session telemetry for a local AgentMonitor collector.",
+  "license": "MIT",
+  "engines": { "node": ">=22.6" },
+  "exports": { ".": "./index.js", "./locale/*.json": "./locale/*.json", "./icon": "./icon.svg" },
+  "files": ["index.js", "projection.js", "bridge-client.js", "cordis.patch.yml", "locale", "icon.svg", "README.md"],
+  "scripts": { "test": "node --test ./*.test.js" },
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}

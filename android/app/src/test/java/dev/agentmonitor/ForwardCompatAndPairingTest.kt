@@ -226,7 +226,7 @@ class ForwardCompatAndPairingTest {
         val loopbackUri = "agentmonitor://pair?v=1&url=http%3A%2F%2F127.0.0.1%3A8765&token=local_viewer_token"
         val loopbackOk = PairingUriParser.parse(loopbackUri, allowDebugLoopback = true) as PairingParseResult.Success
         assertEquals("127.0.0.1:8765", loopbackOk.draft.hostDisplay)
-        assertTrue(PairingUriParser.parse(loopbackUri, allowDebugLoopback = false) is PairingParseResult.Failure)
+        assertTrue(PairingUriParser.parse(loopbackUri, allowDebugLoopback = false, allowLanHttp = false) is PairingParseResult.Failure)
 
         val invalidUris = listOf(
             "",
@@ -246,7 +246,7 @@ class ForwardCompatAndPairingTest {
             "agentmonitor://pair?v=1&url=https%3A%2F%2Frelay.example.com&token=abc12345&label=bad%0Alabel",
         )
         for (bad in invalidUris) {
-            val failure = PairingUriParser.parse(bad, allowDebugLoopback = true)
+            val failure = PairingUriParser.parse(bad, allowDebugLoopback = true, allowLanHttp = false)
             assertTrue("Expected failure for: $bad", failure is PairingParseResult.Failure)
             assertTrue((failure as PairingParseResult.Failure).reason.isNotBlank())
         }

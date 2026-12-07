@@ -61,12 +61,14 @@ internal enum class RunFilter(val label: String) {
         }
     }
 
-    fun visibleRuns(snapshot: MonitorSnapshot?): Map<String, MonitorRun> {
+    fun visibleRuns(
+        snapshot: MonitorSnapshot?, sourceFilter: SourceFilter = SourceFilter.ALL,
+    ): Map<String, MonitorRun> {
         val pendingRuns = if (this == PENDING) snapshot?.pendingItems.orEmpty().mapTo(mutableSetOf()) { it.runId } else emptySet()
         val generated = DisplayMapper.instant(snapshot?.generatedAt)
         val recentStart = generated?.minus(Duration.ofHours(24))
         return snapshot?.runs.orEmpty().filter { run ->
-            when (this) {
+            sourceFilter.accepts(run.source) && when (this) {
                 ALL -> true
                 PENDING -> run.runId in pendingRuns || run.workState in pendingStates
                 RUNNING -> run.workState == WorkState.RUNNING
@@ -114,8 +116,10 @@ internal fun OverviewScreen(
         mutableStateOf(emptySet<String>())
     }
     val collapsedProjectIds = collapsedProjectIdsState.value
+    val sourceFilterState = rememberSaveable(sampleScenario) { mutableStateOf(SourceFilter.ALL) }
+    val sourceFilter = sourceFilterState.value
     val titles = remember(snapshot) { SnapshotTitles(snapshot?.runs.orEmpty(), snapshot?.projects.orEmpty()) }
-    val visibleRuns = remember(snapshot, filter) { filter.visibleRuns(snapshot) }
+    val visibleRuns = remember(snapshot, filter, sourceFilter) { filter.visibleRuns(snapshot, sourceFilter) }
     val projectItems = remember(titles, visibleRuns, collapsedProjectIds) {
         buildProjectTree(snapshot?.projects.orEmpty(), visibleRuns, collapsedProjectIds, titles = titles)
     }
@@ -133,7 +137,8 @@ internal fun OverviewScreen(
     }
 
     ReadingAnchorList(
-        projectItems, ReadingContext(snapshot?.authorityId, sampleScenario, filter, collapsedProjectIds),
+        projectItems, ReadingContext(snapshot?.authorityId, sampleScenario, filter, collapsedProjectIds,
+            sourceFilter = sourceFilter),
         contentPadding, ProjectTreeRow::key,
         retainOrder = { order -> buildProjectTree(snapshot?.projects.orEmpty(), visibleRuns, collapsedProjectIds, order, titles) },
         countInsertion = { it is ProjectTreeRow.RunItem || it is ProjectTreeRow.ProjectHeader && it.collapsed },
@@ -141,7 +146,7 @@ internal fun OverviewScreen(
         ReportScrollCompact(
             listState = listState,
             active = visible,
-            resetKey = filter to sampleScenario,
+            resetKey = Triple(filter, sampleScenario, sourceFilter),
             onScrollCompactChange = onScrollCompactChange,
         )
 
@@ -167,6 +172,9 @@ internal fun OverviewScreen(
             }
             item("summary", contentType = "summary-deck") {
                 OverviewSummary(snapshot, transport, queue, filter, onFilter, onOpenAttention, onOpenDiagnostics)
+            }
+            if (snapshot != null) item("source-filter", contentType = "source-filter") {
+                SourceFilterRow(snapshot, sourceFilter) { sourceFilterState.value = it }
             }
             if (shouldShowUsageSummary(snapshot)) {
                 item("usage-summary", contentType = "usage-summary") {
@@ -198,9 +206,10 @@ internal fun OverviewScreen(
             }
             if (snapshot != null && projectItems.isEmpty()) item("empty-filter", contentType = "empty-filter") {
                 OverviewFilterEmptyCard(
-                    message = filter.emptyMessage(snapshot),
-                    canResetFilter = filter != RunFilter.ALL,
-                    onResetFilter = { onFilter(RunFilter.ALL) },
+                    message = if (sourceFilter == SourceFilter.ALL) filter.emptyMessage(snapshot)
+                        else "当前快照没有符合「${sourceFilter.label}」与所选状态的实例明细。",
+                    canResetFilter = filter != RunFilter.ALL || sourceFilter != SourceFilter.ALL,
+                    onResetFilter = { onFilter(RunFilter.ALL); sourceFilterState.value = SourceFilter.ALL },
                 )
             }
         }

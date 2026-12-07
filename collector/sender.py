@@ -1,20 +1,17 @@
-"""Single outbound POST worker. Only status codes enter the retry state machine."""
+"""Single outbound POST worker with bounded FIFO retry and safe failure isolation."""
 import argparse
 import http.client
 import json
 import os
 from pathlib import Path
 import ssl
-import stat
 import time
-from urllib.parse import urlsplit
 
 from shared.protocol import (
-    DISPLAY_FIELDS,
-    TELEMETRY_FIELDS,
-    strip_display_fields_event,
-    strip_telemetry_fields_event,
+    DISPLAY_FIELDS, TELEMETRY_FIELDS, strip_display_fields_event, strip_telemetry_fields_event,
 )
+from shared.transport import TransportPolicy
+from .platform_support import read_private_bytes
 from .outbox import Outbox
 from .telemetry_loop import TelemetryLoop
 
@@ -22,61 +19,28 @@ _MAX_ENDPOINT_OVERRIDE_BYTES = 1024
 _MAX_SECRET_FILE_BYTES = 4096
 
 
+class SenderConfigurationError(RuntimeError):
+    """A safe diagnostic that never contains a URL, response body or bearer."""
+
+
 def read_private_secret_file(path: Path | str) -> str:
-    """Read a 0600 regular non-symlink credential file on a single fd."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    raw = read_private_bytes(path, max_bytes=_MAX_SECRET_FILE_BYTES, label="write credential file")
     try:
-        fd = os.open(path, flags)
-    except OSError as exc:
-        raise ValueError("Cannot safely open write credential file") from exc
-    fh = None
-    try:
-        st = os.fstat(fd)
-        if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid()
-                or st.st_mode & 0o077 or st.st_size > _MAX_SECRET_FILE_BYTES):
-            raise ValueError("Unsafe write credential file permissions, ownership, or size (require 0600 regular file)")
-        fh = os.fdopen(fd, "rb")
-        with fh:
-            raw = fh.read(_MAX_SECRET_FILE_BYTES + 1)
-    finally:
-        if fh is None:
-            os.close(fd)
-    if len(raw) > _MAX_SECRET_FILE_BYTES:
-        raise ValueError("Oversized write credential file")
-    token = raw.decode("utf-8").strip()
-    if not token:
-        raise ValueError("Empty write credential file")
+        token = raw.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        raise ValueError("Invalid UTF-8 in write credential file") from None
+    if not token or any(ord(c) < 33 or ord(c) > 126 for c in token):
+        raise ValueError("Write credential must be one non-empty visible ASCII token")
     return token
 
 
-def _has_control_or_unsafe_char(value):
-    return any(
-        c.isspace() or c in ("\\", "?", "#")
-        or ord(c) < 0x20 or ord(c) == 0x7F or 0x80 <= ord(c) <= 0x9F
-        for c in value
-    )
+def validate_endpoint(endpoint, *, allow_lan_http=False):
+    return TransportPolicy(allow_lan_http).validate_endpoint(endpoint)
 
 
-def validate_endpoint(endpoint):
-    if not isinstance(endpoint, str) or not endpoint or _has_control_or_unsafe_char(endpoint):
-        raise ValueError("Expected HTTPS or local test HTTP endpoint")
-    url = urlsplit(endpoint)
-    try:
-        port = url.port
-    except ValueError as exc:
-        raise ValueError("Invalid endpoint port") from exc
-    if port is not None and not (1 <= port <= 65535):
-        raise ValueError("Invalid endpoint port")
-    if (url.scheme not in ("http", "https") or not url.hostname or url.username is not None
-            or url.password is not None or "@" in url.netloc or url.query or url.fragment
-            or (url.scheme == "http" and url.hostname not in ("localhost", "127.0.0.1", "::1"))):
-        raise ValueError("Expected HTTPS or local test HTTP endpoint")
-    return url
-
-
-def resolve_endpoint(cli_endpoint, db_path):
-    """Allow an optional private 0600 relay-endpoint file beside outbox.sqlite to override --endpoint."""
-    validate_endpoint(cli_endpoint)
+def resolve_endpoint(cli_endpoint, db_path, *, allow_lan_http=False):
+    """Allow an optional owner-only relay-endpoint file beside the outbox."""
+    validate_endpoint(cli_endpoint, allow_lan_http=allow_lan_http)
     if not db_path or str(db_path) == ":memory:":
         return cli_endpoint
     override = Path(db_path).parent / "relay-endpoint"
@@ -86,62 +50,23 @@ def resolve_endpoint(cli_endpoint, db_path):
         return cli_endpoint
     except (OSError, ValueError) as exc:
         raise ValueError("Cannot inspect relay-endpoint override") from exc
-
-    uid = os.getuid()
-    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        dir_fd = os.open(override.parent, dir_flags)
-    except (OSError, ValueError) as exc:
-        raise ValueError("Unsafe relay-endpoint parent directory") from exc
-    try:
-        parent_st = os.fstat(dir_fd)
-        if not stat.S_ISDIR(parent_st.st_mode) or parent_st.st_uid != uid or parent_st.st_mode & 0o022:
-            raise ValueError("Unsafe relay-endpoint parent directory permissions")
-        file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-        try:
-            fd = os.open(override.name, file_flags, dir_fd=dir_fd)
-        except OSError as exc:
-            raise ValueError("Unsafe relay-endpoint override") from exc
-        fh = None
-        try:
-            st = os.fstat(fd)
-            if (not stat.S_ISREG(st.st_mode) or st.st_uid != uid
-                    or st.st_mode & 0o077 or st.st_size > _MAX_ENDPOINT_OVERRIDE_BYTES):
-                raise ValueError("Unsafe relay-endpoint override ownership, permissions, or size")
-            fh = os.fdopen(fd, "rb")
-            with fh:
-                raw = fh.read(_MAX_ENDPOINT_OVERRIDE_BYTES + 1)
-        finally:
-            if fh is None:
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
-    finally:
-        try:
-            os.close(dir_fd)
-        except OSError:
-            pass
-
-    if len(raw) > _MAX_ENDPOINT_OVERRIDE_BYTES:
-        raise ValueError("Oversized relay-endpoint override")
+    raw = read_private_bytes(override, max_bytes=_MAX_ENDPOINT_OVERRIDE_BYTES,
+                             label="relay-endpoint override", require_private_parent=True)
     try:
         text = raw.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise ValueError("Invalid UTF-8 in relay-endpoint override") from exc
+    except UnicodeDecodeError:
+        raise ValueError("Invalid UTF-8 in relay-endpoint override") from None
     raw_lines = [line.rstrip("\r") for line in text.split("\n")]
     lines = [line.strip(" \t") for line in raw_lines if line.strip(" \t")]
     if len(lines) != 1:
         raise ValueError("Expected single endpoint URL in relay-endpoint override")
-    validate_endpoint(lines[0])
+    validate_endpoint(lines[0], allow_lan_http=allow_lan_http)
     return lines[0]
 
 
-def http_transport(endpoint, bearer=None):
-    url = validate_endpoint(endpoint)
-    hostname = url.hostname
-    port = url.port
-    path = url.path or "/"
+def http_transport(endpoint, bearer=None, *, allow_lan_http=False):
+    url = validate_endpoint(endpoint, allow_lan_http=allow_lan_http)
+    hostname, port, path = url.hostname, url.port, url.path or "/"
     is_https = url.scheme == "https"
     timeout = 10 if is_https else 5
     ssl_context = ssl.create_default_context() if is_https else None
@@ -156,6 +81,7 @@ def http_transport(endpoint, bearer=None):
             conn = http.client.HTTPConnection(hostname, port, timeout=timeout)
         try:
             conn.request("POST", path, json.dumps(event).encode(), headers)
+            # http.client never follows a Location header or sends the bearer elsewhere.
             return conn.getresponse().status
         finally:
             conn.close()
@@ -168,6 +94,17 @@ def _has_telemetry_extensions(batch):
         or event["payload"].get("source") == "claude_code"
         for event in batch
     )
+
+
+def _check_configuration_status(status):
+    if status in (401, 403):
+        raise SenderConfigurationError(
+            f"Collector authentication rejected (HTTP {status}); check the collector write credential, not the viewer key. Queue retained."
+        )
+    if 300 <= status < 400:
+        raise SenderConfigurationError("Relay redirect rejected; configure the final endpoint explicitly. Queue retained.")
+    if status in (404, 405, 410):
+        raise SenderConfigurationError(f"Relay event endpoint rejected (HTTP {status}); check endpoint configuration. Queue retained.")
 
 
 class Sender:
@@ -184,19 +121,38 @@ class Sender:
         self.outbox, self.post = outbox, post
         self.clock, self.monotonic = clock, monotonic
         self.interval, self.next_heartbeat = heartbeat_interval, monotonic()
+        self.last_status = None
         self.telemetry = TelemetryLoop(
-            enable_default_probes=enable_telemetry,
-            usage_probe=usage_probe,
-            usage_interval=usage_interval,
-            liveness_probe=liveness_probe,
-            liveness_interval=liveness_interval,
-            stale_grace_seconds=stale_grace_seconds,
-            codex_dir=codex_dir,
-            clock=clock,
+            enable_default_probes=enable_telemetry, usage_probe=usage_probe,
+            usage_interval=usage_interval, liveness_probe=liveness_probe,
+            liveness_interval=liveness_interval, stale_grace_seconds=stale_grace_seconds,
+            codex_dir=codex_dir, clock=clock,
         )
 
+    def _post_batch(self, batch, has_more):
+        try:
+            status = self.post({"events": batch, "drain_more": has_more})
+            if status == 422:
+                candidate = batch
+                if _has_telemetry_extensions(candidate):
+                    candidate = [strip_telemetry_fields_event(event) for event in candidate]
+                    status = self.post({"events": candidate, "drain_more": has_more})
+                if status == 422 and any(k in e["payload"] for e in candidate for k in DISPLAY_FIELDS):
+                    legacy = [strip_display_fields_event(event) for event in candidate]
+                    status = self.post({"events": legacy, "drain_more": has_more})
+        except (OSError, http.client.HTTPException):
+            status = 0
+        self.last_status = status
+        _check_configuration_status(status)
+        return status
+
+    def _defer(self, failures):
+        delay = min(300, 2 ** min(failures, 9))
+        self.outbox.defer(self.clock() + delay, failures + 1)
+        return False
+
     def tick(self):
-        """Send one FIFO batch, retrying without telemetry/display metadata on older V1 relays."""
+        """Send a FIFO batch, preserving legacy metadata fallback and transient retries."""
         tick = self.monotonic()
         self.telemetry.sweep_stale_codex(self.outbox, tick)
         if tick >= self.next_heartbeat:
@@ -213,24 +169,24 @@ class Sender:
         batch, has_more = self.outbox.peek_batch(self.batch_size)
         if not batch:
             return False
-        try:
-            status = self.post({"events": batch, "drain_more": has_more})
-            if status == 422:
-                candidate = batch
-                if _has_telemetry_extensions(candidate):
-                    candidate = [strip_telemetry_fields_event(event) for event in candidate]
-                    status = self.post({"events": candidate, "drain_more": has_more})
-                if status == 422 and any(k in e["payload"] for e in candidate for k in DISPLAY_FIELDS):
-                    legacy = [strip_display_fields_event(event) for event in candidate]
-                    status = self.post({"events": legacy, "drain_more": has_more})
-        except (OSError, http.client.HTTPException):
-            status = 0
+        status = self._post_batch(batch, has_more)
         if 200 <= status < 300:
             self.outbox.acknowledge_many(event["event_id"] for event in batch)
             return True
-        delay = min(300, 2 ** min(failures, 9))
-        self.outbox.defer(self.clock() + delay, failures + 1)
-        return False
+        if status not in (400, 413, 422):
+            return self._defer(failures)
+        # A malformed member must not pin the FIFO forever. Confirm rejection
+        # individually; the relay validates batches atomically before appending.
+        for index, event in enumerate(batch):
+            single_status = status if len(batch) == 1 else self._post_batch(
+                [event], has_more or index < len(batch) - 1)
+            if 200 <= single_status < 300:
+                self.outbox.acknowledge(event["event_id"])
+            elif single_status in (400, 413, 422):
+                self.outbox.quarantine_many([event["event_id"]], status=single_status)
+            else:
+                return self._defer(failures)
+        return True
 
 
 def main():
@@ -238,6 +194,7 @@ def main():
     parser.add_argument("--install-id", help="Installation identifier reported in launchd arguments")
     parser.add_argument("--db", required=True)
     parser.add_argument("--endpoint", required=True)
+    parser.add_argument("--allow-lan-http", action="store_true", help="Explicitly allow non-loopback HTTP for a trusted LAN")
     parser.add_argument("--heartbeat-interval", type=float, default=30)
     parser.add_argument("--max-queue-size", type=int, default=4096)
     parser.add_argument("--batch-size", type=int, default=64)
@@ -249,18 +206,13 @@ def main():
     os.umask(0o077)
     credential = os.environ.get("AGENT_MONITOR_WRITE_BEARER_FILE")
     bearer = read_private_secret_file(credential) if credential else os.environ.get("AGENT_MONITOR_WRITE_BEARER")
-    endpoint = resolve_endpoint(args.endpoint, args.db)
-    post = http_transport(endpoint, bearer)
+    endpoint = resolve_endpoint(args.endpoint, args.db, allow_lan_http=args.allow_lan_http)
+    post = http_transport(endpoint, bearer, allow_lan_http=args.allow_lan_http)
     with Outbox(args.db, args.max_queue_size, timeout=2) as queue:
         sender = Sender(
-            queue,
-            post,
-            args.heartbeat_interval,
-            batch_size=args.batch_size,
-            enable_telemetry=not args.disable_telemetry,
-            usage_interval=args.usage_interval,
-            liveness_interval=args.liveness_interval,
-            stale_grace_seconds=args.stale_grace_seconds,
+            queue, post, args.heartbeat_interval, batch_size=args.batch_size,
+            enable_telemetry=not args.disable_telemetry, usage_interval=args.usage_interval,
+            liveness_interval=args.liveness_interval, stale_grace_seconds=args.stale_grace_seconds,
         )
         while True:
             if not sender.tick():
@@ -270,5 +222,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except SenderConfigurationError as exc:
+        raise SystemExit(str(exc)) from None
     except Exception:
-        raise SystemExit("Collector sender stopped; check the local database and endpoint configuration.") from None
+        raise SystemExit("Collector sender stopped; check the local database, credential permissions and endpoint configuration.") from None

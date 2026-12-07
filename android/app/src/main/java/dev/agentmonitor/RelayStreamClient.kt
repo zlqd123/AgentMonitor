@@ -211,6 +211,7 @@ internal class RelayStreamClient(
             .connectTimeout(12, TimeUnit.SECONDS)
             .callTimeout(12, TimeUnit.SECONDS)
             .followRedirects(false)
+            .followSslRedirects(false)
             .retryOnConnectionFailure(true)
             .addNetworkInterceptor(::protectRetryAfter)
             .build()
@@ -219,6 +220,7 @@ internal class RelayStreamClient(
             .connectTimeout(12, TimeUnit.SECONDS)
             .pingInterval(20, TimeUnit.SECONDS)
             .followRedirects(false)
+            .followSslRedirects(false)
             .retryOnConnectionFailure(false)
             .addNetworkInterceptor(::protectRetryAfter)
             .addInterceptor { chain ->
@@ -254,11 +256,14 @@ internal class RelayStreamClient(
             }
         }
 
-        private fun request(config: RelayConfig, url: HttpUrl): Request = Request.Builder()
-            .url(url)
-            .header("X-Agent-Monitor-Features", NEGOTIATED_FEATURES)
-            .header("Authorization", "Bearer ${config.viewerToken}")
-            .build()
+        internal fun request(config: RelayConfig, url: HttpUrl): Request {
+            require(config.contains(url)) { "Observation requests must stay on the configured origin" }
+            return Request.Builder()
+                .url(url)
+                .header("X-Agent-Monitor-Features", NEGOTIATED_FEATURES)
+                .header("Authorization", "Bearer ${config.viewerToken}")
+                .build()
+        }
 
         private suspend fun fetch(request: Request): String = suspendCancellableCoroutine { result ->
             val call = http.newCall(request)

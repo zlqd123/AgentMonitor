@@ -13,8 +13,11 @@ _DEFS = json.loads(Path(__file__).with_name("schema.json").read_text(encoding="u
 DISPLAY_FIELDS = ("project_name", "task_title", "run_title")
 TELEMETRY_FIELDS = ("activity", "activity_detail")
 ACTIVITY_KINDS = tuple(_DEFS["ActivityKind"]["enum"])
+SOURCES = tuple(_DEFS["Source"]["enum"])
 FEATURE_DISPLAY_TITLES = "display_titles"
 FEATURE_LIVE_TELEMETRY = "live_telemetry"
+# Preserve the existing Claude compatibility contract only. New sources retain their
+# identity, including for legacy viewers and sender retries; never impersonate Codex.
 _LEGACY_SOURCE_FALLBACK = {"claude_code": "codex_cli"}
 
 _TYPES = {

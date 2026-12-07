@@ -9,8 +9,12 @@ import sqlite3
 
 try:
     import fcntl
-except ImportError:  # pragma: no cover - non-POSIX fallback
+except ImportError:  # Windows uses a non-blocking CRT byte-range lock.
     fcntl = None
+try:
+    import msvcrt
+except ImportError:  # pragma: no cover - POSIX
+    msvcrt = None
 
 from shared.protocol import Reducer, validate_event
 
@@ -20,9 +24,11 @@ def _is_memory_db(path: str | Path) -> bool:
 
 
 def _acquire_process_lock(path: str | Path) -> int | None:
-    """Hold an exclusive non-blocking flock on canonical path so two relays cannot share one SQLite DB."""
-    if fcntl is None or _is_memory_db(path):
+    """Hold an exclusive non-blocking OS lock so two relays cannot share one SQLite DB."""
+    if _is_memory_db(path):
         return None
+    if fcntl is None and msvcrt is None:
+        raise RuntimeError("No supported exclusive relay database lock on this platform")
     canonical = Path(os.path.realpath(os.fspath(path)))
     if canonical.parent:
         canonical.parent.mkdir(parents=True, exist_ok=True)
@@ -30,14 +36,17 @@ def _acquire_process_lock(path: str | Path) -> int | None:
     flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_CLOEXEC", 0)
     fd = os.open(lock_path, flags, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        else:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    except OSError as exc:
         os.close(fd)
-        raise RuntimeError(
-            "Relay database is already locked by another single-authority instance"
-        ) from None
-    except OSError:
-        os.close(fd)
+        if isinstance(exc, BlockingIOError) or exc.errno in (11, 13, 35, 36):
+            raise RuntimeError(
+                "Relay database is already locked by another single-authority instance"
+            ) from None
         raise
     return fd
 
@@ -92,6 +101,9 @@ class EventStore:
             try:
                 if fcntl is not None:
                     fcntl.flock(fd, fcntl.LOCK_UN)
+                elif msvcrt is not None:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
             finally:
                 os.close(fd)
 

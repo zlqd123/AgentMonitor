@@ -16,6 +16,9 @@ android {
         targetSdk = 37
         versionCode = 19
         versionName = "0.10.2"
+        buildConfigField("boolean", "ALLOW_LAN_HTTP", "false")
+        buildConfigField("String", "PAIRING_SCHEME", "\"agentmonitor\"")
+        manifestPlaceholders["pairingScheme"] = "agentmonitor"
     }
 
     val keystorePath = System.getenv("AGENT_MONITOR_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
@@ -43,6 +46,31 @@ android {
             isShrinkResources = false
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
+            }
+        }
+        create("lanDebug") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".lan"
+            matchingFallbacks += listOf("debug")
+            buildConfigField("boolean", "ALLOW_LAN_HTTP", "true")
+            buildConfigField("String", "PAIRING_SCHEME", "\"agentmonitorlan\"")
+            manifestPlaceholders["pairingScheme"] = "agentmonitorlan"
+        }
+        create("lanRelease") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".lan"
+            matchingFallbacks += listOf("release")
+            buildConfigField("boolean", "ALLOW_LAN_HTTP", "true")
+            buildConfigField("String", "PAIRING_SCHEME", "\"agentmonitorlan\"")
+            manifestPlaceholders["pairingScheme"] = "agentmonitorlan"
+        }
+    }
+
+    sourceSets {
+        for (variant in listOf("lanDebug", "lanRelease")) {
+            getByName(variant) {
+                manifest.srcFile("src/lan/AndroidManifest.xml")
+                res.srcDir("src/lan/res")
             }
         }
     }

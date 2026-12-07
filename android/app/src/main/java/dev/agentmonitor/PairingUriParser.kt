@@ -9,7 +9,6 @@ import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 import java.util.Locale
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 @Immutable
 internal data class PairingDraft(
@@ -38,12 +37,14 @@ internal object PairingUriParser {
     fun extractFromIntent(intent: Intent?): String? {
         if (intent?.action != Intent.ACTION_VIEW) return null
         val raw = intent.dataString?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        return raw.takeIf { it.regionMatches(0, "agentmonitor://", 0, "agentmonitor://".length, ignoreCase = true) }
+        val prefix = "${BuildConfig.PAIRING_SCHEME}://"
+        return raw.takeIf { it.regionMatches(0, prefix, 0, prefix.length, ignoreCase = true) }
     }
 
     fun parse(
         rawInput: String,
         allowDebugLoopback: Boolean = BuildConfig.DEBUG,
+        allowLanHttp: Boolean = BuildConfig.ALLOW_LAN_HTTP,
     ): PairingParseResult {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) {
@@ -62,8 +63,9 @@ internal object PairingUriParser {
             return PairingParseResult.Failure("配对码格式无效，需为 agentmonitor://pair?... 链接。")
         }
 
-        if (uri.scheme?.lowercase(Locale.ROOT) != "agentmonitor") {
-            return PairingParseResult.Failure("配对码协议头无效，仅支持 agentmonitor://pair。")
+        val scheme = uri.scheme?.lowercase(Locale.ROOT)
+        if (scheme != "agentmonitor" && !(allowLanHttp && scheme == "agentmonitorlan")) {
+            return PairingParseResult.Failure("配对码协议头无效，仅支持 ${BuildConfig.PAIRING_SCHEME}://pair。")
         }
         if (uri.rawUserInfo != null) {
             return PairingParseResult.Failure("配对码不可包含账号密码信息。")
@@ -133,28 +135,14 @@ internal object PairingUriParser {
             return PairingParseResult.Failure("不允许在只读配对码中使用采集器写密钥（amc_*），请改用只读查看密钥（amv_*）。")
         }
 
-        val httpUrl = rawUrl.toHttpUrlOrNull()
-            ?: return PairingParseResult.Failure("配对码中的中继地址不是合法的 HTTP/HTTPS URL。")
-        if (httpUrl.username.isNotEmpty() || httpUrl.password.isNotEmpty()) {
-            return PairingParseResult.Failure("中继地址不可包含用户名或密码。")
-        }
-        if (httpUrl.encodedPath != "/" || httpUrl.query != null || httpUrl.fragment != null) {
-            return PairingParseResult.Failure("中继地址仅允许根域名（不可含子路径、查询参数或片段）。")
-        }
-        val isLoopback = allowDebugLoopback && httpUrl.scheme == "http" && httpUrl.host == "127.0.0.1"
-        if (!httpUrl.isHttps && !isLoopback) {
-            return PairingParseResult.Failure(
-                if (allowDebugLoopback) "中继地址必须使用 HTTPS（调试构建仅允许 http://127.0.0.1）。"
-                else "中继地址必须使用 HTTPS 加密连接。",
+        val validatedConfig = RelayConfig.parse(rawUrl, rawToken, allowDebugLoopback, allowLanHttp)
+            ?: return PairingParseResult.Failure(
+                when {
+                    allowLanHttp -> "中继地址或只读 Token 未通过安全校验，仅支持 HTTP/HTTPS 根地址。"
+                    allowDebugLoopback -> "中继地址必须为 HTTPS 根地址（调试仅允许 http://127.0.0.1）。"
+                    else -> "中继地址必须使用 HTTPS 根地址与只读 Token。"
+                },
             )
-        }
-
-        val validatedConfig = if (allowDebugLoopback == BuildConfig.DEBUG) {
-            RelayConfig.parse(rawUrl, rawToken)
-                ?: return PairingParseResult.Failure("中继地址或只读 Token 未通过安全校验。")
-        } else {
-            RelayConfig(httpUrl, rawToken)
-        }
 
         val rawLabel = params["label"]
         if (rawLabel != null && hasUnsafeLabelChar(rawLabel)) {

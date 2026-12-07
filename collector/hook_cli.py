@@ -79,7 +79,13 @@ def main(arguments):
                         activity_classifier=classify_tool_activity,
                         title_lookup=None,
                     )
-                else:
+                elif source in ("zcode", "workbuddy", "dsh"):
+                    # Import only the selected adapter so an absent optional bridge
+                    # cannot break existing source hooks.
+                    from importlib import import_module
+                    adapter = import_module("collector.adapters." + source + "_hook")
+                    adapter.observe(record, redactor, queue, activity_classifier=classify_tool_activity)
+                elif source in ("codex", "codex_cli", "codex_desktop"):
                     if source == "codex" and not redactor.codex_source(record.get("session_id")):
                         source = os.environ.get("AGENT_MONITOR_CODEX_SOURCE") or "codex"
                     codex_hook.observe(
@@ -89,7 +95,11 @@ def main(arguments):
                     )
     except Exception:
         pass  # Raw exceptions can contain paths, prompts or tool output.
-    print("{}")
+    output = getattr(sys.stdout, "buffer", None)
+    if output is not None:
+        output.write(b"{}\n")
+    else:
+        sys.stdout.write("{}\n")
     return 0
 
 

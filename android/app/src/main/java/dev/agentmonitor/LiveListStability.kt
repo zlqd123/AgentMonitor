@@ -15,10 +15,11 @@ internal data class ReadingContext(
     val filter: RunFilter = RunFilter.ALL,
     val collapsedProjects: Set<String> = emptySet(),
     val releaseGeneration: Int = 0,
+    val sourceFilter: SourceFilter = SourceFilter.ALL,
 ) {
     fun saveKey(): String = listOf(
         authority.orEmpty(), scenario.name, filter.name, collapsedProjects.sorted().joinToString(","),
-    ).joinToString("|")
+    ).joinToString("|") + if (sourceFilter == SourceFilter.ALL) "" else "|source=${sourceFilter.name}"
 }
 
 @Immutable

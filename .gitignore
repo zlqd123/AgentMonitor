@@ -23,6 +23,9 @@ keystore.properties
 *.sqlite-wal
 *.sqlite.lock
 deploy/relay/secrets/
+deploy/lan/.state/
+node_modules/
+*.tgz
 docs/reviews/
 android/.gradle/
 android/build/

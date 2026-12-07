@@ -229,6 +229,7 @@ def test_checked_synthetic_launcher_fixture_has_only_reviewed_aliases():
     assert snap["runs"][0]["last_tool_error"]["error_code"] == "nonzero_exit"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Existing macOS launcher requires the fixed POSIX /usr/bin/jq executable")
 def test_launcher_provenance_errors_and_multiturn(tmp_path):
     folder = tmp_path / "20261204T010101-0123456789"
     folder.mkdir()
@@ -259,6 +260,7 @@ def test_launcher_provenance_errors_and_multiturn(tmp_path):
         adapter.events("../demo")
 
 
+@pytest.mark.skipif(os.name == "nt", reason="macOS launchd deployment plan uses POSIX fcntl, uid, modes and directory fsync")
 def test_plan_merges_and_rolls_back_only_its_changes(tmp_path, monkeypatch):
     # Template runs exclusively against this test directory; launchctl is a stub.
     ns = runpy.run_path(str(PLAN / "deployment.py.template"))

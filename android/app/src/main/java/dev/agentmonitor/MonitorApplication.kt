@@ -23,27 +23,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import okhttp3.HttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-
-internal data class RelayConfig(val origin: HttpUrl, val viewerToken: String) {
-    companion object {
-        fun parse(url: String, token: String): RelayConfig? {
-            val origin = url.trim().toHttpUrlOrNull() ?: return null
-            val debugLoopback = BuildConfig.DEBUG && origin.scheme == "http" &&
-                origin.host == "127.0.0.1"
-            val isCollectorWriteToken = token.startsWith("amc_", ignoreCase = true) ||
-                token.startsWith("amc1-", ignoreCase = true)
-            if ((!origin.isHttps && !debugLoopback) || origin.encodedPath != "/" ||
-                origin.query != null || origin.fragment != null || origin.username.isNotEmpty() ||
-                origin.password.isNotEmpty() || token.isEmpty() || isCollectorWriteToken ||
-                token.any { it.code !in 33..126 }
-            ) return null
-            return RelayConfig(origin, token)
-        }
-    }
-}
-
 class MonitorApplication : Application() {
     internal lateinit var monitor: MonitorRuntime
         private set

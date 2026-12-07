@@ -854,10 +854,12 @@ def test_event_store_init_failure_closes_db_and_releases_lock(tmp_path, monkeypa
 def test_relay_cli_secret_file_resolution_and_dual_config_rejection(tmp_path):
     from relay.cli import parse_viewer_tokens, resolve_secret
 
-    collector_file = tmp_path / "collector.secret"
-    collector_file.write_text("amc_secret_value_01\n", encoding="utf-8")
-    viewer_file = tmp_path / "viewers.secret"
-    viewer_file.write_text("amv_first_token_01,\namv_second_token_02\n", encoding="utf-8")
+    from collector.platform_support import ensure_private_directory, write_private_file
+    private_dir = ensure_private_directory(tmp_path / "private-relay-secrets")
+    collector_file = private_dir / "collector.secret"
+    write_private_file(collector_file, "amc_secret_value_01\n")
+    viewer_file = private_dir / "viewers.secret"
+    write_private_file(viewer_file, "amv_first_token_01,\namv_second_token_02\n")
 
     env = {
         "AGENT_MONITOR_COLLECTOR_TOKEN_FILE": str(collector_file),

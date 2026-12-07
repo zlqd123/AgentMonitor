@@ -33,12 +33,15 @@ _MAX_META_LINE_BYTES = 4096
 
 
 def _normalize_abs_path(raw: str) -> str | None:
-    if not isinstance(raw, str) or not raw or "\x00" in raw or not raw.startswith("/"):
+    if not isinstance(raw, str) or not raw or "\x00" in raw:
         return None
-    norm = posixpath.normpath(raw)
+    windows_absolute = os.name == "nt" and Path(raw).is_absolute()
+    if not raw.startswith("/") and not windows_absolute:
+        return None
+    norm = posixpath.normpath(raw.replace("\\", "/") if windows_absolute else raw)
     if norm.startswith("//"):
         norm = "/" + norm.lstrip("/")
-    return norm if norm.startswith("/") else None
+    return norm if norm.startswith("/") or windows_absolute else None
 
 
 def parse_lsof_writable_jsonl(output: str) -> set[str]:

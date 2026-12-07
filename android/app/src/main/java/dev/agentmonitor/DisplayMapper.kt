@@ -94,6 +94,9 @@ object DisplayMapper {
         Source.CODEX_DESKTOP -> "Codex 桌面"
         Source.ANTIGRAVITY -> "Antigravity"
         Source.CLAUDE_CODE -> "Claude Code"
+        Source.DSH -> "DSH"
+        Source.ZCODE -> "ZCode"
+        Source.WORKBUDDY -> "WorkBuddy"
         Source.UNKNOWN -> "其他来源"
     }
 

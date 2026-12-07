@@ -1,0 +1,14 @@
+{
+  "hooks": {
+    "enabled": true,
+    "events": {
+      "SessionStart": [{"hooks": [{"type": "process", "command": "@PYTHON_ABSOLUTE@", "args": ["-IB", "@OBSERVER_ABSOLUTE@", "@OUTBOX_ABSOLUTE@", "@MAPPING_ABSOLUTE@"], "timeoutMs": 1500, "onError": "allow"}]}],
+      "UserPromptSubmit": [{"hooks": [{"type": "process", "command": "@PYTHON_ABSOLUTE@", "args": ["-IB", "@OBSERVER_ABSOLUTE@", "@OUTBOX_ABSOLUTE@", "@MAPPING_ABSOLUTE@"], "timeoutMs": 1500, "onError": "allow"}]}],
+      "PreToolUse": [{"matcher": "*", "hooks": [{"type": "process", "command": "@PYTHON_ABSOLUTE@", "args": ["-IB", "@OBSERVER_ABSOLUTE@", "@OUTBOX_ABSOLUTE@", "@MAPPING_ABSOLUTE@"], "timeoutMs": 1500, "onError": "allow"}]}],
+      "PermissionRequest": [{"matcher": "*", "hooks": [{"type": "process", "command": "@PYTHON_ABSOLUTE@", "args": ["-IB", "@OBSERVER_ABSOLUTE@", "@OUTBOX_ABSOLUTE@", "@MAPPING_ABSOLUTE@"], "timeoutMs": 1500, "onError": "allow"}]}],
+      "PostToolUse": [{"matcher": "*", "hooks": [{"type": "process", "command": "@PYTHON_ABSOLUTE@", "args": ["-IB", "@OBSERVER_ABSOLUTE@", "@OUTBOX_ABSOLUTE@", "@MAPPING_ABSOLUTE@"], "timeoutMs": 1500, "onError": "allow"}]}],
+      "PostToolUseFailure": [{"matcher": "*", "hooks": [{"type": "process", "command": "@PYTHON_ABSOLUTE@", "args": ["-IB", "@OBSERVER_ABSOLUTE@", "@OUTBOX_ABSOLUTE@", "@MAPPING_ABSOLUTE@"], "timeoutMs": 1500, "onError": "allow"}]}],
+      "Stop": [{"hooks": [{"type": "process", "command": "@PYTHON_ABSOLUTE@", "args": ["-IB", "@OBSERVER_ABSOLUTE@", "@OUTBOX_ABSOLUTE@", "@MAPPING_ABSOLUTE@"], "timeoutMs": 1500, "onError": "allow"}]}]
+    }
+  }
+}
