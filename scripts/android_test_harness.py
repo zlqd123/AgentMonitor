@@ -52,9 +52,9 @@ def check_structure():
         "AgentStatusGlanceWidget": "GlanceAppWidget()",
         "AgentCompactGlanceWidget": "GlanceAppWidget()",
         "MonitorForegroundService": "onTimeout(",
-        "MonitorApplication": "widget.update(app, id)",
+        "MonitorRuntime": "widget.update(app, id)",
         "RelayStreamClient": "after_cursor",
-        "MainActivity": ("setContent", "AttentionScreen(", "DiagnosticsScreen(", "PreviewOverlay(",
+        "MainActivity": ("setContent", "AttentionScreen(", "DiagnosticsRoute(", "DiagnosticsScreen(", "PreviewOverlay(",
                          "slideInHorizontally(", "slideOutHorizontally("),
         "OverviewScreen": ("@Composable", "SampleModeBanner(", "buildProjectTree("),
         "OverviewComponents": ("OverviewConclusionCard(", "RunFilterBar(", "failureReasonLine("),
@@ -66,8 +66,8 @@ def check_structure():
         "RunDetailScreen": ("@Composable", "RunTechnicalDetails("),
         "SettingsModels": "fun statusDisplaySummary(",
         "SettingsSections": ("@Composable", "MoreStatusDisplaySettings("),
-        "SettingsScreen": ("@Composable", "DiagnosticsSummary("),
-        "DiagnosticsScreen": "@Composable",
+        "SettingsScreen": ("@Composable", "ConnectionSettings(", "onOpenDiagnostics"),
+        "DiagnosticsScreen": ("@Composable", "fun DiagnosticsScreen("),
         "PreviewOverlay": ("@Composable", "animateEnterExit("),
     }.items():
         source_file = KOTLIN / f"{name}.kt"
@@ -80,8 +80,11 @@ def check_structure():
             ElementTree.parse(xml)
 
     manifest = ElementTree.parse(SOURCE / "AndroidManifest.xml").getroot()
-    permissions = {node.get(NS + "name") for node in manifest.findall("uses-permission")}
-    check(len(manifest.findall("uses-permission")) == 6 and permissions == {f"android.permission.{name}" for name in (
+    permission_nodes = manifest.findall("uses-permission") + manifest.findall("uses-permission-sdk-23")
+    permissions = {node.get(NS + "name") for node in permission_nodes}
+    check("android.permission.ACCESS_LOCAL_NETWORK" not in permissions,
+          "AndroidManifest.xml must not declare ACCESS_LOCAL_NETWORK")
+    check(len(permission_nodes) == 6 and permissions == {f"android.permission.{name}" for name in (
         "INTERNET", "ACCESS_NETWORK_STATE", "POST_NOTIFICATIONS", "POST_PROMOTED_NOTIFICATIONS",
         "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_DATA_SYNC",
     )}, "Unexpected Android permission set")

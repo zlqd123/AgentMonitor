@@ -5,6 +5,8 @@ This directory provides two production-hardened deployment paths for the **stric
 1. **Docker Compose + Caddy / Nginx** (recommended fastest path)
 2. **Linux `systemd` + Nginx** (bare-metal / VM path)
 
+> Need a full step-by-step operational runbook covering DNS pre-checks, exact expected outputs, desktop/Android setup, 5G verification, credential rotation, and troubleshooting (structured for both humans and AI agents)? See [docs/remote-relay-runbook.md](../../docs/remote-relay-runbook.md).
+
 ---
 
 ## 1. Deployment Invariants
@@ -58,7 +60,7 @@ The Compose configuration runs as non-root UID `10001`, mounts the root filesyst
    sudo install -d -o agentmonitor -g agentmonitor -m 0700 /var/lib/agent-monitor-relay
    sudo install -d -o root -g root -m 0755 /opt/agent-monitor-relay
    ```
-2. Copy `relay/`, `shared/`, and `deploy/relay/requirements-relay.txt` to `/opt/agent-monitor-relay/`, then create a venv (Python >= 3.10, recommended 3.12):
+2. Copy `relay/`, `shared/`, `platform_adapters/`, and `deploy/relay/requirements-relay.txt` to `/opt/agent-monitor-relay/`, then create a venv (Python >= 3.10, recommended 3.12):
    ```bash
    sudo python3 -m venv /opt/agent-monitor-relay/.venv
    sudo /opt/agent-monitor-relay/.venv/bin/pip install --upgrade pip

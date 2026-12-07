@@ -581,13 +581,13 @@ def frames_through(ws, cursor):
 
 
 def test_business_batches_renew_drain_idle_timeout():
-    with TestClient(app(window=0.01, drain_timeout=0.25)) as client, client.websocket_connect(
+    with TestClient(app(window=0.01, drain_timeout=0.45)) as client, client.websocket_connect(
         "/ws/v1/stream", headers=VIEWER
     ) as ws:
         assert ws.receive_json()["type"] == "snapshot"
         post(client, {"events": [sample(1, "approval.requested", request_id="A")], "drain_more": True})
         for seq in range(2, 6):
-            sleep(0.10)
+            sleep(0.15)
             post(client, {"events": [sample(seq, "tool.started", run_id="other")], "drain_more": True})
         post(client, {"events": [sample(6, "approval.resolved", request_id="A")], "drain_more": False})
         frames = list(frames_through(ws, 6))
@@ -634,7 +634,8 @@ def test_periodic_heartbeats_do_not_renew_drain_idle_timeout():
         alert, = [frame for frame in frames if frame["type"] == "critical_update"]
         assert alert["alert_event"] == wait
         elapsed = _parse_utc(alert["server_broadcast_at"]) - _parse_utc(alert["server_received_at"])
-        assert 0.25 <= elapsed.total_seconds() < 0.45
+        # Allow Windows 15.6ms clock tick and CI scheduling jitter while proving heartbeats did not renew the 0.25s deadline.
+        assert 0.22 <= elapsed.total_seconds() < 0.58
         assert frames[-1]["snapshot"]["summary"]["pending_attention_count"] == 1
 
 

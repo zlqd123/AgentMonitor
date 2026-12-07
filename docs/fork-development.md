@@ -21,6 +21,10 @@ Stop and inspect unexpected divergence instead of overwriting it. Review upstrea
 
 ## Deployment profiles
 
+The feature branch integrates upstream `v0.11.0` (`3550651`), including its native desktop/LAN TLS, pinned connections and V2 pairing. The separate script-based LAN mode below remains available for configured LAN or overlay networks. `main` retains upstream files unchanged.
+
+Fork Android builds follow this repository's six-permission constraint: no in-app camera scanner is enabled. Pair by pasting the connection information in the manual entry. Upstream screenshots, official downloads and their device-verification claims describe upstream builds, not these fork builds.
+
 - **Server:** existing [Docker/systemd/reverse-proxy deployment](../deploy/relay/README.md), HTTPS/WSS, unchanged role separation and single-authority relay.
 - **LAN:** [Windows/local deployment](../deploy/lan/README.md), explicitly enabled HTTP/WS or HTTPS/WSS, no cloud host required. Existing LAN/overlay routing is owned by the operator.
 
@@ -39,7 +43,9 @@ New source identifiers require the fork relay and Android source-aware build tog
 
 A running process is not proof of a running task. A tool error is not necessarily a failed task. A replyable question is not necessarily blocking. Unsupported observations remain unknown. No adapter scans transcript bodies for question marks or uploads prompts/tool arguments. Hook scripts return neutral responses even when monitoring fails.
 
-New adapters install alongside existing notification hooks. They do not modify another project's notification paths, credentials or channels. Source installation is separate from starting the relay; no product configuration is silently replaced.
+New adapters install alongside existing notification hooks. They do not modify another project's notification paths, credentials or channels. Source installation is separate from starting the relay; no product configuration is silently replaced. Follow each integration's manual setup: the new sources are not automatic entries in the upstream desktop onboarding UI, and no live DSH profile is activated by this change.
+
+The [TaroBird design comparison](tarobird-reference.md) and [Persona design comparison](persona-reference.md) record fixed reference revisions, verified source boundaries and selected lessons. They do not add external backends, automatic route failover or remote-control implementations.
 
 ## Verification and build limits
 

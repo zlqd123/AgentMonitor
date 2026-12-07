@@ -63,10 +63,12 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.darkColorScheme
 import top.yukonga.miuix.kmp.theme.lightColorScheme
 
-class MainActivity : ComponentActivity() {
+open class MainActivity : ComponentActivity() {
     private var deliveryId = 0L
     private var pendingRoute by mutableStateOf<RouteDelivery?>(null)
     private var pendingPairing by mutableStateOf<PairingDelivery?>(null)
+    private val connectSheet by lazy { androidx.lifecycle.ViewModelProvider(this)[ConnectSheetState::class.java] }
+    private var resumeRequested = false
 
     private fun deliver(route: MonitorRoute?) {
         if (route != null) pendingRoute = RouteDelivery(++deliveryId, route)
@@ -81,11 +83,12 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         deliverIntent(intent)
+        armResume(intent)
+        if (hasWindowFocus()) resumeMonitoringIfRequested()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        pendingPairing?.uri?.let { outState.putString("pendingPairingUri", it) }
         pendingRoute?.route?.let { route ->
             outState.putString("pendingRouteAction", route.action)
             outState.putString("pendingRouteRun", (route as? MonitorRoute.RunDetail)?.runId)
@@ -98,9 +101,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         if (savedInstanceState == null) deliverIntent(intent) else {
-            savedInstanceState.getString("pendingPairingUri")?.let { pendingPairing = PairingDelivery(++deliveryId, it) }
             deliver(MonitorRoute.parse(savedInstanceState.getString("pendingRouteAction"), savedInstanceState.getString("pendingRouteRun")))
         }
+        if (savedInstanceState == null) armResume(intent)
         val runtime = monitor
         val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         applySystemBars(darkTheme(runtime.appearance.effectiveThemeMode.value, systemDark))
@@ -135,6 +138,21 @@ class MainActivity : ComponentActivity() {
         monitor.refreshLiveUpdateDiagnostics()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) resumeMonitoringIfRequested()
+    }
+
+    private fun armResume(intent: Intent?) {
+        resumeRequested = this is ResumeMonitoringActivity && intent?.action == MonitorRoute.ResumeMonitoring.action
+    }
+
+    private fun resumeMonitoringIfRequested() {
+        if (!resumeRequested) return
+        resumeRequested = false
+        if (monitor.phase.value == ConnectionPhase.STOPPED_TIMEOUT) requestMonitoring()
+    }
+
     @Composable
     private fun MonitorShell(
         runtime: MonitorRuntime,
@@ -156,6 +174,13 @@ class MainActivity : ComponentActivity() {
         val current by runtime.store.current.collectAsStateWithLifecycle()
         val connection by runtime.connection.collectAsStateWithLifecycle()
         val active by runtime.appearance.active.collectAsStateWithLifecycle()
+        val profiles by runtime.profiles.collectAsStateWithLifecycle()
+        val phase by runtime.phase.collectAsStateWithLifecycle()
+        val stopMonitoring = { stopService(Intent(this@MainActivity, MonitorForegroundService::class.java)); Unit }
+        val openConnect = {
+            connectSheet.discoverOnOpen = phase == ConnectionPhase.AWAITING_AUTHORIZATION
+            connectSheet.open = true
+        }
         val (received, transport) = sample.display(current, connection)
 
         val backdrop = if (LocalResolvedEffect.current.useBackdropBlur) rememberLayerBackdrop() else null
@@ -198,15 +223,17 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(pairing?.id) {
             if (pairing != null && pendingPairing == pairing) {
                 if (sampleActive) exitSample()
-                settingsDraft.stagePairingUri(pairing.uri, runtime::config)
-                diagnosticsOpen = false; previewMode = null; livePath = arrayListOf(); tab = Tab.SETTINGS.name
+                connectSheet.stage(pairing.uri)
+                diagnosticsOpen = false; previewMode = null; livePath = arrayListOf(); tab = Tab.OVERVIEW.name
                 pendingPairing = null
             }
         }
         val delivery = pendingRoute
         LaunchedEffect(delivery?.id) {
             if (delivery != null && pendingRoute == delivery) {
-                val (openLive, destination) = delivery.route.consume(exitSample) { runtime.store.current.value?.snapshot }
+                val (openLive, destination) = delivery.route.consume(exitSample, runtime.activeAlertScope()) {
+                    runtime.store.current.value?.snapshot
+                }
                 diagnosticsOpen = false; previewMode = null; tab = destination.tab.name
                 val root = destination.runId?.let { arrayListOf(DetailVisit(it)) } ?: arrayListOf()
                 if (openLive) livePath = root else setPath(root)
@@ -278,25 +305,35 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onSelect = { openRun(it) }, onBack = closeSecondary,
                                 )
-                                MonitorPage.Diagnostics -> DiagnosticsRoute(runtime, current, connection, padding.detail, closeSecondary)
+                                MonitorPage.Diagnostics -> DiagnosticsRoute(
+                                    runtime, current, connection, profiles.active, padding.detail, closeSecondary,
+                                )
                                 is MonitorPage.Primary -> PrimaryTabContent(destination.tab, reduceMotion) {
                                     pageState.SaveableStateProvider(destination.tab.name) {
                                         when (destination.tab) {
-                                            Tab.OVERVIEW -> OverviewScreen(
-                                                received, transport, padding.primary, scenario, active,
+                                            Tab.OVERVIEW -> OverviewRouteHost(
+                                                runtime, received, transport, padding.primary, scenario, active,
                                                 visible = page == destination && !previewBlocked, queue = queue,
-                                                filter = overviewFilter, onFilter = { overviewFilter = it },
-                                                onOpenPreview = { previewMode = PreviewPanelMode.SAMPLE }, onExitSample = exitSample,
-                                                onOpenAttention = { tab = Tab.ATTENTION.name },
+                                                filter = overviewFilter, profiles = profiles, phase = phase,
+                                                onFilter = { overviewFilter = it },
+                                                onOpenPreview = { previewMode = PreviewPanelMode.SAMPLE },
+                                                onExitSample = exitSample, onOpenAttention = { tab = Tab.ATTENTION.name },
                                                 onOpenDiagnostics = { diagnosticsOpen = true }, onLoadSample = loadSample,
-                                                onSettings = { tab = Tab.SETTINGS.name }, onRun = { openRun(it) },
+                                                onConnect = openConnect, onRetry = ::requestMonitoring, onStop = stopMonitoring,
+                                                onRemoteActivated = { savedConfig ->
+                                                    settingsDraft.reset(savedConfig)
+                                                    if (!runtime.phase.value.requiresPairingAction) requestMonitoring()
+                                                },
+                                                onConfigureRemote = { settingsDraft.remoteExpanded = true; tab = Tab.SETTINGS.name },
+                                                onProfileClick = { if (profiles.profiles.size > 1) tab = Tab.SETTINGS.name else openConnect() },
+                                                onRun = { openRun(it) },
                                                 onScrollCompactChange = { if (page == destination && !previewBlocked) compactNavState.update(it) },
                                             )
                                             Tab.ATTENTION -> AttentionScreen(
                                                 received?.snapshot, queue, scenario, padding.primary, active,
                                                 visible = page == destination && !previewBlocked,
                                                 onOpenPreview = { previewMode = PreviewPanelMode.SAMPLE }, onExitSample = exitSample,
-                                                onLoadSample = loadSample, onSettings = { tab = Tab.SETTINGS.name },
+                                                onLoadSample = loadSample, onConnect = openConnect,
                                                 onDiagnostics = { diagnosticsOpen = true },
                                                 onOverview = { overviewFilter = RunFilter.ALL; tab = Tab.OVERVIEW.name },
                                                 onRun = ::openRun,
@@ -305,10 +342,15 @@ class MainActivity : ComponentActivity() {
                                             Tab.SETTINGS -> SettingsScreen(
                                                 runtime, settingsDraft, active, padding.primary, sampleActive, signals,
                                                 settingsActive = page == MonitorPage.Primary(Tab.SETTINGS), previewBlocked = previewBlocked,
-                                                onSaveAndStart = {
-                                                    if (runtime.configure(it)) { settingsDraft.reset(it); requestMonitoring() }
+                                                onRemoteConnected = {
+                                                    exitSample()
+                                                    setPath(emptyList())
+                                                    tab = Tab.OVERVIEW.name
+                                                    requestMonitoring()
                                                 },
-                                                onStop = { stopService(Intent(this@MainActivity, MonitorForegroundService::class.java)) },
+                                                onConnect = openConnect,
+                                                onStart = ::requestMonitoring,
+                                                onStop = stopMonitoring,
                                                 onOpenDiagnostics = { diagnosticsOpen = true },
                                                 onOpenPreview = {
                                                     previewMode = PreviewPanelMode.forSample(runtime.appearance.sampleBundle.value != null)
@@ -353,6 +395,23 @@ class MainActivity : ComponentActivity() {
                     onClose = { previewMode = null },
                 )
             }
+            OnboardingConnectSheet(
+                connectSheet, runtime, profiles.active, active, stopMonitoring,
+                onConnected = { savedConfig ->
+                    settingsDraft.reset(savedConfig)
+                    exitSample()
+                    setPath(emptyList())
+                    tab = Tab.OVERVIEW.name
+                    requestMonitoring()
+                },
+                onRemoteSettings = {
+                    connectSheet.close()
+                    settingsDraft.remoteExpanded = true
+                    setPath(emptyList())
+                    diagnosticsOpen = false
+                    tab = Tab.SETTINGS.name
+                },
+            )
         }
     }
 
@@ -384,15 +443,17 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+class ResumeMonitoringActivity : MainActivity()
+
 @Composable
 private fun DiagnosticsRoute(
     runtime: MonitorRuntime, current: ReceivedSnapshot?, connection: TransportState,
-    contentPadding: PaddingValues, onBack: () -> Unit,
+    activeProfile: ConnectionProfile?, contentPadding: PaddingValues, onBack: () -> Unit,
 ) {
     val retries by runtime.reconnects.collectAsStateWithLifecycle()
     val logs by runtime.log.collectAsStateWithLifecycle()
     val diagnostics by runtime.liveUpdateDiagnostics.collectAsStateWithLifecycle()
-    DiagnosticsScreen(current, connection, retries, logs, diagnostics, contentPadding, onBack)
+    DiagnosticsScreen(current, connection, activeProfile, retries, logs, diagnostics, contentPadding, onBack)
 }
 
 @Composable

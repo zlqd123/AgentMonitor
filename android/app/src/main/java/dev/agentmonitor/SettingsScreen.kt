@@ -25,9 +25,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.IOException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 @Stable
 internal class SettingsDraftState {
@@ -35,7 +39,8 @@ internal class SettingsDraftState {
     var token by mutableStateOf("")
     var pairingInput by mutableStateOf("")
     var pairingExpanded by mutableStateOf(false)
-    var pendingPairing by mutableStateOf<PairingDraft?>(null)
+    var pendingPairing by mutableStateOf<PairingDraft.Remote?>(null)
+    var remoteExpanded by mutableStateOf(false)
     var pairingError by mutableStateOf<String?>(null)
     var initialized = false
         private set
@@ -66,9 +71,12 @@ internal class SettingsDraftState {
         initialize(savedConfig)
         return when (val parsed = PairingUriParser.parse(rawUri)) {
             is PairingParseResult.Success -> {
-                baseUrl = parsed.draft.config.origin.toString()
-                token = parsed.draft.config.viewerToken
-                pendingPairing = parsed.draft
+                val remote = parsed.draft as? PairingDraft.Remote
+                if (remote != null) {
+                    baseUrl = remote.config.origin.toString()
+                    token = remote.config.viewerToken
+                }
+                pendingPairing = remote
                 pairingError = null
                 pairingInput = ""
                 pairingExpanded = false
@@ -95,7 +103,9 @@ internal fun SettingsScreen(
     signals: SystemEffectSignals,
     settingsActive: Boolean,
     previewBlocked: Boolean,
-    onSaveAndStart: (RelayConfig) -> Unit,
+    onRemoteConnected: () -> Unit,
+    onConnect: () -> Unit,
+    onStart: () -> Unit,
     onStop: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     onOpenPreview: () -> Unit,
@@ -104,13 +114,16 @@ internal fun SettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val appearance = runtime.appearance
-    var savedConfig by remember(runtime) { mutableStateOf(runtime.config()) }
+    val profiles by runtime.profiles.collectAsStateWithLifecycle()
+    val phase by runtime.phase.collectAsStateWithLifecycle()
     var connectionTestResult by remember(runtime) { mutableStateOf("") }
     var testingConnection by remember(runtime) { mutableStateOf(false) }
-    LaunchedEffect(runtime, draft) {
-        val config = runtime.config()
-        savedConfig = config
-        draft.initialize { config }
+    var savingRemote by remember(runtime) { mutableStateOf(false) }
+    LaunchedEffect(runtime, draft, profiles.activeProfileId, profiles.active?.credentialRef, profiles.profiles.size) {
+        if (draft.pendingPairing == null && !savingRemote) {
+            val saved = withContext(Dispatchers.IO) { runtime.config() }
+            if (draft.pendingPairing == null && !savingRemote) draft.reset(saved)
+        }
     }
     var promotionSettingsUnavailable by remember { mutableStateOf(false) }
     var notificationSettingsUnavailable by remember { mutableStateOf(false) }
@@ -128,25 +141,31 @@ internal fun SettingsScreen(
             MonitorPageHeading("设置") { V3MetaChip("V1 只读") }
         }
         if (sampleActive) item("sample-active", contentType = "sample-notice") { ActiveSampleNotice(onOpenPreview) }
-        item("connection-heading", contentType = "group-heading") { SettingsGroupHeading("连接与诊断") }
-        item("diagnostics", contentType = "diagnostics-card") {
-            val hostDisplay = remember(draft.baseUrl, savedConfig) { settingsRelayHostDisplay(draft.baseUrl, savedConfig) }
-            V3GroupedCard(elevated = true) {
-                SettingsDiagnosticsSummaryRow(runtime, onOpenDiagnostics)
-                SettingsGroupDivider()
-                SettingsInfoRow("中继服务主机", "HTTPS / WSS 只读连接", hostDisplay, monospaceValue = true)
-                SettingsGroupDivider()
-                SettingsInfoRow("监控模式", "三端无控制执行通路", "V1 严格只读")
+        item("connection-heading", contentType = "group-heading") { SettingsGroupHeading("电脑连接") }
+        item("profiles", contentType = "connection-profiles") {
+            ConnectionSettings(runtime, profiles, phase, active, onConnect, onStart, onStop)
+        }
+        item("advanced") {
+            MonitorSection("进阶") {
+                MonitorActionButton(if (draft.remoteExpanded) "收起远程中继" else "远程中继",
+                    { draft.remoteExpanded = !draft.remoteExpanded }, Modifier.fillMaxWidth(), primary = false)
+                MonitorActionButton("查看诊断", onOpenDiagnostics, Modifier.fillMaxWidth(), primary = false)
             }
         }
-        item("monitor", contentType = "monitor-form") {
+        if (draft.remoteExpanded) item("monitor", contentType = "monitor-form") {
             SettingsRelayConnectionCard(
-                runtime = runtime,
                 draft = draft,
                 active = active,
                 testing = testingConnection,
+                saving = savingRemote,
                 result = connectionTestResult,
                 onResultChange = { connectionTestResult = it },
+                onDiscardDraft = {
+                    connectionTestResult = ""
+                    scope.launch {
+                        draft.reset(withContext(Dispatchers.IO) { runtime.config() })
+                    }
+                },
                 onTestConnection = { typed ->
                     testingConnection = true
                     connectionTestResult = "正在读取快照"
@@ -163,8 +182,30 @@ internal fun SettingsScreen(
                         }
                     }
                 },
-                onSaveAndStart = { typed -> onSaveAndStart(typed); savedConfig = runtime.config() },
-                onStop = onStop,
+                onSaveRemote = { typed, label ->
+                    savingRemote = true
+                    connectionTestResult = ""
+                    scope.launch {
+                        try {
+                            if (runtime.appearance.active.value) onStop()
+                            val stopped = withTimeoutOrNull(5_000L) { runtime.appearance.active.first { !it }; true } == true
+                            val savedConfig = if (stopped) {
+                                withContext(Dispatchers.IO) {
+                                    if (runtime.configure(typed, label)) runtime.config() else null
+                                }
+                            } else null
+                            if (savedConfig != null) {
+                                draft.reset(savedConfig)
+                                draft.remoteExpanded = false
+                                onRemoteConnected()
+                            } else {
+                                connectionTestResult = "未能保存并切换远程中继，请稍后重试。"
+                            }
+                        } finally {
+                            savingRemote = false
+                        }
+                    }
+                },
             )
         }
         item("alerts-heading", contentType = "group-heading") { SettingsGroupHeading("提醒分级", "哪些事情需要提醒我？") }
@@ -198,21 +239,6 @@ internal fun SettingsScreen(
             SystemMaterialSettings(signals, materialExpanded, { materialExpanded = !materialExpanded }, onOpenPreview)
         }
     }
-}
-
-@Composable
-private fun SettingsDiagnosticsSummaryRow(runtime: MonitorRuntime, onOpenDiagnostics: () -> Unit) {
-    val connection by runtime.connection.collectAsStateWithLifecycle()
-    val snapshotVersion by remember(runtime) {
-        runtime.store.current.map { it?.snapshot?.snapshotVersion }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = runtime.store.current.value?.snapshot?.snapshotVersion)
-    val promotionAccess by remember(runtime) {
-        runtime.liveUpdateDiagnostics.map { it.apiSupported to it.canPostPromoted }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = runtime.liveUpdateDiagnostics.value.let { it.apiSupported to it.canPostPromoted })
-    val summaryDiagnostics = remember(promotionAccess) {
-        LiveUpdateDiagnostics(apiSupported = promotionAccess.first, canPostPromoted = promotionAccess.second)
-    }
-    DiagnosticsSummary(connection, summaryDiagnostics, onOpenDiagnostics, snapshotVersion = snapshotVersion, embedded = true)
 }
 
 @Composable

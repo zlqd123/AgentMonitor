@@ -1,6 +1,5 @@
 package dev.agentmonitor
 
-import android.content.ClipboardManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -17,7 +16,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -27,22 +25,23 @@ private val pairingConfirmShape = RoundedCornerShape(14.dp)
 
 @Composable
 internal fun SettingsRelayConnectionCard(
-    runtime: MonitorRuntime,
     draft: SettingsDraftState,
     active: Boolean,
     testing: Boolean,
+    saving: Boolean,
     result: String,
     onResultChange: (String) -> Unit,
+    onDiscardDraft: () -> Unit,
     onTestConnection: (RelayConfig) -> Unit,
-    onSaveAndStart: (RelayConfig) -> Unit,
-    onStop: () -> Unit,
+    onSaveRemote: (RelayConfig, String?) -> Unit,
 ) {
-    val context = LocalContext.current
+    val colors = LocalSoftGlassColors.current
     val inputError = when {
         BuildConfig.ALLOW_LAN_HTTP -> "请输入 HTTP 或 HTTPS 中继根地址，并填写只读 Token。"
         BuildConfig.DEBUG -> "请输入 HTTPS 中继地址或调试回环地址，并填写只读 Token。"
         else -> "请输入 HTTPS 中继地址，并填写只读 Token。"
     }
+    val busy = testing || saving
 
     V3GroupedCard {
         Column(
@@ -55,34 +54,25 @@ internal fun SettingsRelayConnectionCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("中继地址与只读凭据", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                V3MetaChip("零相机权限配对")
+                V3MetaChip("远程自托管")
             }
-            PairingImportControls(
+            Text(
+                "自建中继可在此手工配置；配对链接请点上方「连接电脑」粘贴或输入。",
+                color = colors.textSecondary,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            PairingPendingDraftNotice(
                 draft = draft,
                 active = active,
-                onStageClipboard = {
-                    val clipboard = context.getSystemService(ClipboardManager::class.java)
-                    val text = clipboard?.primaryClip?.takeIf { it.itemCount > 0 }
-                        ?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-                    draft.stagePairingUri(text, runtime::config)
-                    onResultChange("")
-                },
-                onStageManual = {
-                    draft.stagePairingUri(draft.pairingInput, runtime::config)
-                    onResultChange("")
-                },
-                onDiscardDraft = {
-                    draft.reset(runtime.config())
-                    onResultChange("")
-                },
+                onDiscardDraft = onDiscardDraft,
             )
             SoftFilledField(
-                draft.baseUrl, draft::updateBaseUrl, label = "中继地址", enabled = !active,
+                draft.baseUrl, draft::updateBaseUrl, label = "中继地址", enabled = !saving,
                 placeholder = if (BuildConfig.ALLOW_LAN_HTTP) "http://relay.example.com:8765" else "https://relay.example.com",
                 keyboardType = KeyboardType.Uri,
             )
             SoftFilledField(
-                draft.token, draft::updateToken, label = "只读 Token", password = true, enabled = !active,
+                draft.token, draft::updateToken, label = "只读 Token", password = true, enabled = !saving,
             )
             Row(
                 Modifier.fillMaxWidth().height(IntrinsicSize.Min),
@@ -92,7 +82,7 @@ internal fun SettingsRelayConnectionCard(
                     "测试连接",
                     modifier = Modifier.weight(.42f).fillMaxHeight(),
                     primary = false,
-                    enabled = !testing,
+                    enabled = !busy,
                     onClick = {
                         val typed = RelayConfig.parse(draft.baseUrl, draft.token)
                         if (typed == null) onResultChange(inputError)
@@ -100,18 +90,19 @@ internal fun SettingsRelayConnectionCard(
                     },
                 )
                 MonitorActionButton(
-                    if (active) "停止监控" else "保存并开启监控",
+                    when {
+                        saving -> "正在连接…"
+                        active -> "切换并连接远程中继"
+                        else -> "保存并开启监控"
+                    },
                     modifier = Modifier.weight(.58f).fillMaxHeight(),
+                    enabled = !busy,
                     onClick = {
-                        if (active) onStop()
+                        val typed = RelayConfig.parse(draft.baseUrl, draft.token)
+                        if (typed == null) onResultChange(inputError)
                         else {
-                            val typed = RelayConfig.parse(draft.baseUrl, draft.token)
-                            if (typed == null) onResultChange(inputError)
-                            else {
-                                onResultChange("")
-                                draft.pendingPairing = null
-                                onSaveAndStart(typed)
-                            }
+                            onResultChange("")
+                            onSaveRemote(typed, draft.pendingPairing?.label)
                         }
                     },
                 )
@@ -119,7 +110,7 @@ internal fun SettingsRelayConnectionCard(
             if (result.isNotEmpty()) {
                 Text(
                     result,
-                    color = LocalSoftGlassColors.current.textSecondary,
+                    color = colors.textSecondary,
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
@@ -128,57 +119,14 @@ internal fun SettingsRelayConnectionCard(
 }
 
 @Composable
-internal fun PairingImportControls(
+private fun PairingPendingDraftNotice(
     draft: SettingsDraftState,
     active: Boolean,
-    onStageClipboard: () -> Unit,
-    onStageManual: () -> Unit,
     onDiscardDraft: () -> Unit,
 ) {
     val colors = LocalSoftGlassColors.current
     val staged = draft.pendingPairing
     val error = draft.pairingError
-
-    Row(
-        Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        MonitorActionButton(
-            label = "粘贴配对码",
-            onClick = onStageClipboard,
-            modifier = Modifier.weight(0.56f).fillMaxHeight(),
-            primary = false,
-        )
-        MonitorActionButton(
-            label = if (draft.pairingExpanded) "收起输入" else "输入配对码",
-            onClick = {
-                draft.pairingExpanded = !draft.pairingExpanded
-                if (!draft.pairingExpanded) draft.pairingError = null
-            },
-            modifier = Modifier.weight(0.44f).fillMaxHeight(),
-            primary = false,
-        )
-    }
-
-    if (draft.pairingExpanded) {
-        SoftFilledField(
-            value = draft.pairingInput,
-            onValueChange = {
-                draft.pairingInput = it
-                draft.pairingError = null
-            },
-            label = "配对链接（${BuildConfig.PAIRING_SCHEME}://pair?...）",
-            placeholder = "${BuildConfig.PAIRING_SCHEME}://pair?v=1&url=https%3A%2F%2F...",
-            keyboardType = KeyboardType.Uri,
-        )
-        MonitorActionButton(
-            label = "解析并填入待确认草稿",
-            onClick = onStageManual,
-            modifier = Modifier.fillMaxWidth(),
-            primary = false,
-            enabled = draft.pairingInput.isNotBlank(),
-        )
-    }
 
     if (error != null) {
         V3ErrorBannerBox(text = error, maxLines = 3)
@@ -205,7 +153,7 @@ internal fun PairingImportControls(
             )
             Text(
                 text = if (active) {
-                    "当前监控运行中，未覆盖已连接配置。请先点击「停止监控」，核对目标域名无误后再点击「保存并开启监控」。"
+                    "当前监控运行中，未覆盖已连接配置。核对目标域名无误后，点击下方「切换并连接远程中继」即可切换。"
                 } else {
                     "已填入下方草稿（尚未保存生效）。请核对上述目标域名无误后，点击下方「保存并开启监控」确认连接。"
                 },

@@ -238,7 +238,7 @@ private fun notificationSubtitle(snapshot: MonitorSnapshot?, link: LinkHealth, z
         DisplayMapper.instant(snapshot?.dataAsOf)?.atZone(zone)?.toLocalDate() ==
         DisplayMapper.instant(snapshot?.macLastSeenAt)?.atZone(zone)?.toLocalDate()
     val times = if (sameDay) "$dataTime 同步" else "数据 $dataTime · 心跳 $macTime"
-    return if (link == LinkHealth.ONLINE) "Mac 在线 · $times" else times
+    return if (link == LinkHealth.ONLINE) "电脑在线 · $times" else times
 }
 
 internal fun buildStatusNotificationContent(
@@ -247,7 +247,11 @@ internal fun buildStatusNotificationContent(
     isSamplePreview: Boolean = false,
     zone: ZoneId = ZoneId.systemDefault(),
     today: LocalDate = LocalDate.now(zone),
+    connectionStatus: ConnectionStatus? = null,
 ): StatusNotificationContent {
+    if (!isSamplePreview && connectionStatus != null && connectionStatus.phase != ConnectionPhase.CONNECTED) {
+        return disconnectedStatusContent(connectionStatus, zone, today)
+    }
     val link = DisplayMapper.link(transport, snapshot)
     val counts = snapshot?.let(::effectiveSnapshotCounts)
     val tone = statusNotificationTone(snapshot, transport)
@@ -378,4 +382,20 @@ internal class StatusSessionGuard {
         if (generation != null && activeGeneration != generation) return inactiveValue
         block()
     }
+}
+
+internal fun disconnectedStatusContent(
+    status: ConnectionStatus,
+    zone: ZoneId = ZoneId.systemDefault(),
+    today: LocalDate = LocalDate.now(zone),
+): StatusNotificationContent {
+    val time = status.lastVerifiedAt?.let { "最后更新 ${DisplayMapper.displayMinutes(it.toString(), zone, today)}" }
+        ?: "尚未同步"
+    return StatusNotificationContent(
+        title = status.phase.badge,
+        subText = if (status.stale) "数据已过期" else "电脑连接",
+        tone = StatusNotificationTone.MUTED,
+        focusLine = StatusLine(status.phase.label),
+        secondaryLine = StatusLine(time),
+    )
 }

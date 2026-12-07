@@ -15,7 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from collector.outbox import Outbox
-from collector.pairing import build_pairing_uri, parse_pairing_uri, main as pairing_main
+from collector.pairing import (build_lan_pairing_uri, build_pairing_uri, parse_pairing_uri,
+                               parse_pairing_uri_any, main as pairing_main)
 from collector.platform_support import (IS_WINDOWS, ensure_private_directory, read_private_bytes,
                                         write_private_file)
 from collector.redactor import Redactor
@@ -214,6 +215,100 @@ def test_sender_quarantines_only_individually_bad_events_and_keeps_audit_bounded
             event = queue.emit("collector.heartbeat", {"status": "alive"})
             queue.quarantine_many([event["event_id"]], status=400)
         assert queue.db.execute("SELECT count(*) FROM quarantined_queue").fetchone()[0] <= queue.capacity
+
+
+@pytest.mark.parametrize("rejection", [400, 413, 422])
+def test_sender_profile_network_phase_isolates_without_touching_sqlite(rejection):
+    with Outbox(":memory:") as queue:
+        events = [queue.emit("collector.heartbeat", {"status": "alive"}) for _ in range(2)]
+        attempts = []
+        def post(body):
+            attempts.append([event["event_id"] for event in body["events"]])
+            return rejection if events[0]["event_id"] in attempts[-1] else 200
+        sender = Sender(queue, post)
+        sender.next_heartbeat = float("inf")
+        batch, has_more, failures = sender.prepare_batch()
+        with ThreadPoolExecutor(1) as worker:
+            status = worker.submit(sender.post_batch, batch, has_more).result(timeout=5)
+        assert sender.last_status is None
+        assert queue.db.execute("SELECT count(*) FROM queue").fetchone() == (2,)
+        assert queue.db.execute("SELECT count(*) FROM quarantined_queue").fetchone() == (0,)
+        assert attempts == [[event["event_id"] for event in events],
+                            [events[0]["event_id"]], [events[1]["event_id"]]]
+        assert sender.complete_batch(batch, failures, status)
+        assert queue.peek() is None
+        assert queue.db.execute("SELECT event_id FROM quarantined_queue").fetchall() == [(events[0]["event_id"],)]
+
+
+@pytest.mark.parametrize("phase", ["legacy", "isolation"])
+def test_sender_profile_fence_stops_fallback_and_individual_requests(phase):
+    with Outbox(":memory:") as queue:
+        allowed, attempts = [True], []
+        if phase == "legacy":
+            identity = Redactor().independent("codex_cli", "profile-session", None)
+            queue.observe_hook({**identity, "run_title": "Safe title"}, "run.started")
+        else:
+            for _ in range(3):
+                queue.emit("collector.heartbeat", {"status": "alive"})
+        def post(body):
+            attempts.append(body)
+            if phase == "legacy" or len(attempts) == 2:
+                allowed[0] = False
+            return 422 if phase == "legacy" else 400
+        sender = Sender(queue, post, clock=lambda: 100)
+        sender.next_heartbeat = float("inf")
+        batch, has_more, failures = sender.prepare_batch()
+        with ThreadPoolExecutor(1) as worker:
+            status = worker.submit(sender.post_batch, batch, has_more,
+                                   keep_sending=lambda: allowed[0]).result(timeout=5)
+        assert len(attempts) == (1 if phase == "legacy" else 2)
+        assert not sender.complete_batch(batch, failures, status)
+        assert queue.db.execute("SELECT count(*) FROM queue").fetchone() == (len(batch),)
+        assert queue.db.execute("SELECT count(*) FROM quarantined_queue").fetchone() == (0,)
+
+
+@pytest.mark.parametrize("failure", [401, 429, 503])
+def test_sender_profile_partial_confirmation_keeps_unsent_tail(failure):
+    with Outbox(":memory:") as queue:
+        events = [queue.emit("collector.heartbeat", {"status": "alive"}) for _ in range(3)]
+        responses, attempts = iter([400, 200, failure]), []
+        def post(body):
+            attempts.append(body)
+            return next(responses)
+        sender = Sender(queue, post, clock=lambda: 100)
+        sender.next_heartbeat = float("inf")
+        batch, has_more, failures = sender.prepare_batch()
+        with ThreadPoolExecutor(1) as worker:
+            status = worker.submit(sender.post_batch, batch, has_more).result(timeout=5)
+        if failure == 401:
+            with pytest.raises(SenderConfigurationError, match="authentication"):
+                sender.complete_batch(batch, failures, status)
+        else:
+            assert not sender.complete_batch(batch, failures, status)
+            assert queue.retry_state() == (1, 101)
+        assert len(attempts) == 3
+        assert queue.peek_batch(3)[0] == events[1:]
+        assert queue.db.execute("SELECT count(*) FROM quarantined_queue").fetchone() == (0,)
+
+
+def test_upstream_v2_pairing_coexists_with_explicit_v1_lan_policy():
+    now = 1000
+    uri = build_lan_pairing_uri("00000000-0000-4000-8000-000000000001", "Desktop",
+                                "192.168.1.20", 8765, "sha256:" + "A" * 43,
+                                "B" * 42 + "A", now + 300, now=now)
+    assert parse_pairing_uri_any(uri, now=now)["version"] == 2
+    with pytest.raises(ValueError):
+        parse_pairing_uri(uri)
+    with pytest.raises(ValueError):
+        parse_pairing_uri_any(uri.replace("agentmonitor:", "agentmonitorlan:"), now=now,
+                              scheme="agentmonitorlan", allow_lan_http=True)
+    v1 = build_pairing_uri("http://relay.mesh:18787", "amv_readonly_test_123",
+                           scheme="agentmonitorlan", allow_lan_http=True)
+    assert parse_pairing_uri_any(v1, scheme="agentmonitorlan", allow_lan_http=True)["version"] == 1
+    with pytest.raises(ValueError):
+        parse_pairing_uri_any(v1)
+    with pytest.raises(ValueError):
+        parse_pairing_uri_any(v1, scheme="agentmonitorlan")
 
 
 def test_exclusive_relay_lock_cross_process_releases_after_close(tmp_path):

@@ -107,6 +107,14 @@ def _check_configuration_status(status):
         raise SenderConfigurationError(f"Relay event endpoint rejected (HTTP {status}); check endpoint configuration. Queue retained.")
 
 
+class _BatchResult(int):
+    """HTTP status with per-event outcomes; no SQLite state crosses the worker thread."""
+    def __new__(cls, status, outcomes):
+        result = int.__new__(cls, status)
+        result.outcomes = tuple(outcomes)
+        return result
+
+
 class Sender:
     def __init__(self, outbox, post, heartbeat_interval=30, *, batch_size=64,
                  clock=time.time, monotonic=time.monotonic,
@@ -129,22 +137,22 @@ class Sender:
             codex_dir=codex_dir, clock=clock,
         )
 
-    def _post_batch(self, batch, has_more):
+    def _post_batch(self, batch, has_more, *, keep_sending):
+        if not keep_sending():
+            return 0
         try:
             status = self.post({"events": batch, "drain_more": has_more})
             if status == 422:
                 candidate = batch
-                if _has_telemetry_extensions(candidate):
+                if keep_sending() and _has_telemetry_extensions(candidate):
                     candidate = [strip_telemetry_fields_event(event) for event in candidate]
                     status = self.post({"events": candidate, "drain_more": has_more})
-                if status == 422 and any(k in e["payload"] for e in candidate for k in DISPLAY_FIELDS):
+                if status == 422 and keep_sending() and any(k in e["payload"] for e in candidate for k in DISPLAY_FIELDS):
                     legacy = [strip_display_fields_event(event) for event in candidate]
                     status = self.post({"events": legacy, "drain_more": has_more})
         except (OSError, http.client.HTTPException):
             status = 0
-        self.last_status = status
-        _check_configuration_status(status)
-        return status
+        return status if keep_sending() else 0
 
     def _defer(self, failures):
         delay = min(300, 2 ** min(failures, 9))
@@ -152,7 +160,15 @@ class Sender:
         return False
 
     def tick(self):
-        """Send a FIFO batch, preserving legacy metadata fallback and transient retries."""
+        """Send a FIFO batch with legacy metadata fallback and transient retries."""
+        pending = self.prepare_batch()
+        if pending is None:
+            return False
+        batch, has_more, failures = pending
+        return self.complete_batch(batch, failures, self.post_batch(batch, has_more))
+
+    def prepare_batch(self):
+        """Prepare telemetry and a bounded FIFO batch on the SQLite owner thread."""
         tick = self.monotonic()
         self.telemetry.sweep_stale_codex(self.outbox, tick)
         if tick >= self.next_heartbeat:
@@ -165,28 +181,51 @@ class Sender:
             self.next_heartbeat = tick + self.interval
         failures, deadline = self.outbox.retry_state()
         if self.clock() < deadline:
-            return False
+            return None
         batch, has_more = self.outbox.peek_batch(self.batch_size)
-        if not batch:
-            return False
-        status = self._post_batch(batch, has_more)
+        return (batch, has_more, failures) if batch else None
+
+    def post_batch(self, batch, has_more, *, keep_sending=lambda: True):
+        """Network-only phase; honor the profile fence before every request."""
+        status = self._post_batch(batch, has_more, keep_sending=keep_sending)
+        if status not in (400, 413, 422) or len(batch) == 1:
+            return status
+        # Atomic batch rejection does not prove which member is bad. Confirm
+        # each event here, leaving all acknowledgements for the owner thread.
+        outcomes = []
+        for index, event in enumerate(batch):
+            if not keep_sending():
+                break
+            single_status = self._post_batch(
+                [event], has_more or index < len(batch) - 1, keep_sending=keep_sending,
+            )
+            outcomes.append((event["event_id"], single_status))
+            if not (200 <= single_status < 300 or single_status in (400, 413, 422)):
+                break
+        return _BatchResult(status, outcomes)
+
+    def complete_batch(self, batch, failures, status):
+        """Apply confirmed network outcomes only on the SQLite owner thread."""
+        self.last_status = int(status)
+        if isinstance(status, _BatchResult):
+            for event_id, single_status in status.outcomes:
+                self.last_status = single_status
+                _check_configuration_status(single_status)
+                if 200 <= single_status < 300:
+                    self.outbox.acknowledge(event_id)
+                elif single_status in (400, 413, 422):
+                    self.outbox.quarantine_many([event_id], status=single_status)
+                else:
+                    return self._defer(failures)
+            return True if len(status.outcomes) == len(batch) else self._defer(failures)
+        _check_configuration_status(status)
         if 200 <= status < 300:
             self.outbox.acknowledge_many(event["event_id"] for event in batch)
             return True
-        if status not in (400, 413, 422):
-            return self._defer(failures)
-        # A malformed member must not pin the FIFO forever. Confirm rejection
-        # individually; the relay validates batches atomically before appending.
-        for index, event in enumerate(batch):
-            single_status = status if len(batch) == 1 else self._post_batch(
-                [event], has_more or index < len(batch) - 1)
-            if 200 <= single_status < 300:
-                self.outbox.acknowledge(event["event_id"])
-            elif single_status in (400, 413, 422):
-                self.outbox.quarantine_many([event["event_id"]], status=single_status)
-            else:
-                return self._defer(failures)
-        return True
+        if status in (400, 413, 422) and len(batch) == 1:
+            self.outbox.quarantine_many([batch[0]["event_id"]], status=status)
+            return True
+        return self._defer(failures)
 
 
 def main():

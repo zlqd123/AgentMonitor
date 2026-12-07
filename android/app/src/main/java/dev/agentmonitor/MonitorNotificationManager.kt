@@ -154,10 +154,12 @@ internal class MonitorNotificationManager(private val context: Context) {
         snapshot: MonitorSnapshot?,
         transport: TransportState,
         liveUpdateConfig: LiveUpdateConfig,
+        connectionStatus: ConnectionStatus? = null,
     ): Notification {
         ensureChannels()
         if (!statusChannelDisabled()) {
-            val prepared = prepareStatus(snapshot, transport, liveUpdateConfig = liveUpdateConfig)
+            val prepared = prepareStatus(snapshot, transport, liveUpdateConfig = liveUpdateConfig,
+                connectionStatus = connectionStatus)
             val built = buildStatusNotification(prepared)
             val canPost = queryCanPostPromoted()
             synchronized(stateLock) {
@@ -222,11 +224,13 @@ internal class MonitorNotificationManager(private val context: Context) {
         chipText: String? = null,
         sampleGeneration: Long = 0L,
         precomputedChips: List<String>? = null,
+        connectionStatus: ConnectionStatus? = null,
     ): PreparedStatus {
-        val content = buildStatusNotificationContent(snapshot, transport, isSamplePreview)
+        val content = buildStatusNotificationContent(snapshot, transport, isSamplePreview, connectionStatus = connectionStatus)
         val chips = precomputedChips ?: buildLiveUpdateChips(snapshot, transport, liveUpdateConfig.mode)
         val selected = chipText ?: chips.first()
         val request = Build.VERSION.SDK_INT >= 36 && ongoing &&
+            (connectionStatus == null || connectionStatus.phase == ConnectionPhase.CONNECTED) &&
             shouldPromoteLiveUpdate(liveUpdateConfig.trigger, snapshot)
         val signature = StatusRenderSignature(
             content = content,
@@ -339,6 +343,7 @@ internal class MonitorNotificationManager(private val context: Context) {
         chipText: String? = null,
         precomputedChips: List<String>? = null,
         sessionGeneration: Long? = null,
+        connectionStatus: ConnectionStatus? = null,
     ): StatusPublishResult = statusSessionGuard.runIfActive(
         sessionGeneration,
         inactiveValue = StatusPublishResult(active = false, notified = false),
@@ -350,6 +355,7 @@ internal class MonitorNotificationManager(private val context: Context) {
                 liveUpdateConfig = liveUpdateConfig,
                 chipText = chipText,
                 precomputedChips = precomputedChips,
+                connectionStatus = connectionStatus,
             ),
         )
     }
@@ -413,28 +419,55 @@ internal class MonitorNotificationManager(private val context: Context) {
         return StatusPublishResult(active = posted, notified = posted)
     }
 
+    fun publishPausedStatus(status: ConnectionStatus) {
+        ensureChannels()
+        val resume = status.phase == ConnectionPhase.STOPPED_TIMEOUT
+        val action = openRoute(if (resume) MonitorRoute.ResumeMonitoring else MonitorRoute.Overview, PAUSED_STATUS_ID)
+        val content = disconnectedStatusContent(status)
+        publish(PAUSED_STATUS_ID, NotificationCompat.Builder(context, STATUS_CHANNEL)
+            .setSmallIcon(R.drawable.ic_agent_monitor)
+            .setContentTitle(content.title)
+            .setContentText(content.secondaryLine?.text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(content.styledText()))
+            .setSubText(content.subText)
+            .setContentIntent(action)
+            .addAction(0, if (resume) "恢复监控" else "查看连接", action)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setShowWhen(false)
+            .setSilent(true)
+            .build())
+    }
+
+    fun cancelPausedStatus() = notifications.cancel(PAUSED_STATUS_ID)
+
     fun cancelSampleStatus() {
         notifications.cancel(SAMPLE_STATUS_ID)
         clearDiagnostics(SAMPLE_STATUS_ID)
     }
 
-    fun alert(event: MonitorEvent, turnEndedLevel: OutcomeAlertLevel = OutcomeAlertLevel.SILENT,
-              taskCompletedLevel: OutcomeAlertLevel = OutcomeAlertLevel.SILENT, snapshot: MonitorSnapshot? = null): Boolean {
+    fun alert(
+        event: MonitorEvent,
+        turnEndedLevel: OutcomeAlertLevel = OutcomeAlertLevel.SILENT,
+        taskCompletedLevel: OutcomeAlertLevel = OutcomeAlertLevel.SILENT,
+        snapshot: MonitorSnapshot? = null,
+        sourceScope: String? = null,
+    ): Boolean {
         if (event.isReplay) return false
         ensureChannels()
         val channel = alertChannel(event.eventType, turnEndedLevel, taskCompletedLevel) ?: return false
         if (system.getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE) return false
         val text = criticalAlertText(event, snapshot)
+        val tag = if (sourceScope != null) "$sourceScope:${event.eventId}" else event.eventId
         val notification = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_agent_monitor)
             .setContentTitle(event.eventType.label)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setContentIntent(openRoute(MonitorRoute.forAlert(event.eventType, event.payload.runId), ALERT_ID, event.eventId))
+            .setContentIntent(openRoute(MonitorRoute.forAlert(event.eventType, event.payload.runId, sourceScope), ALERT_ID, tag))
             .setAutoCancel(true)
             .build()
-        return publish(ALERT_ID, notification, event.eventId)
+        return publish(ALERT_ID, notification, tag)
     }
 
     private fun publish(id: Int, notification: Notification, tag: String? = null): Boolean {
@@ -454,6 +487,7 @@ internal class MonitorNotificationManager(private val context: Context) {
         const val STATUS_ID = 100
         private const val ALERT_ID = 101
         private const val SAMPLE_STATUS_ID = 102
+        private const val PAUSED_STATUS_ID = 103
         private const val LEGACY_STATUS_CHANNEL = "monitor_status"
         private const val STATUS_CHANNEL = "monitor_status_live"
         private const val FOREGROUND_NOTICE_CHANNEL = "monitor_foreground_notice"

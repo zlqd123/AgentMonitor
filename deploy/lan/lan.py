@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 
 from collector.platform_support import ensure_private_directory, read_private_bytes, write_private_file
 from collector.pairing import main as pairing_main
-from relay.store import _acquire_process_lock
+from platform_adapters.locks import ProcessLock
 from shared.transport import LAN_POLICY
 
 DEFAULT_STATE = Path(__file__).resolve().parent / ".state"
@@ -61,10 +61,12 @@ def init(state, args):
 
 def is_running(state):
     try:
-        fd = _acquire_process_lock(state / "controller")
-    except RuntimeError:
+        lock = ProcessLock(state / "controller.lock").acquire()
+    except RuntimeError as exc:
+        if str(exc) != "already locked":
+            raise
         return True
-    os.close(fd)
+    lock.release()
     return False
 
 
@@ -81,7 +83,7 @@ def child_environment(state):
 
 def _run(state, instance):
     config = load_config(state)
-    lock_fd = _acquire_process_lock(state / "controller")
+    controller_lock = ProcessLock(state / "controller.lock").acquire()
     children, streams = [], []
     marker = state / ("stop-" + instance)
     try:
@@ -124,7 +126,7 @@ def _run(state, instance):
         save_json(state / "run.json", dict(instance=instance, status="stopped"))
         if marker.exists():
             marker.unlink()
-        os.close(lock_fd)
+        controller_lock.release()
 
 
 def start(state):

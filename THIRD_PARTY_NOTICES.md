@@ -1,13 +1,15 @@
 # Third-Party Notices
 
 Agent Monitor itself is licensed under the [MIT License](LICENSE).
-Binary distributions (Android APKs, Python wheels, and container images) bundle or depend on third-party open-source components governed by their respective licenses. Gradle packaging does not apply global `META-INF/**` exclusions so upstream license and `NOTICE` files shipped inside Maven artifacts remain intact; each GitHub Release includes `LICENSE`, this notice file, and `SHA256SUMS.txt`.
+Binary distributions (Android APKs, desktop bundles, Python wheels, and container images) bundle or depend on third-party open-source components governed by their respective licenses. Gradle packaging does not apply global `META-INF/**` exclusions so upstream license and `NOTICE` files shipped inside Maven artifacts remain intact; each GitHub Release includes `LICENSE`, this notice file, and `SHA256SUMS.txt`.
 
 ## Android Runtime Dependencies
 
 | Component | Coordinates / Upstream | License | Notes |
 | --- | --- | --- | --- |
 | AndroidX & Jetpack Compose (UI, Foundation, Material3, Core KTX, Activity, Lifecycle, Glance AppWidget) | `androidx.*` (https://developer.android.com/jetpack) | Apache-2.0 | Resolved runtime versions are verified against `releaseRuntimeClasspath`. |
+| AndroidX CameraX (Core, Camera2, Lifecycle, View) | `androidx.camera:camera-{core,camera2,lifecycle,view}:1.4.2` (https://developer.android.com/jetpack/androidx/releases/camera) | Apache-2.0 | On-demand, strictly offline in-app QR pairing scanner (zero Google Play Services / ML Kit). |
+| ZXing Core | `com.google.zxing:core:3.5.3` (https://github.com/zxing/zxing) | Apache-2.0 | Pure-Java offline QR code decoder paired with CameraX image analysis. |
 | Kotlin Standard Library, Coroutines & Serialization | `org.jetbrains.kotlin*`, `org.jetbrains.kotlinx:*` (https://kotlinlang.org) | Apache-2.0 | |
 | OkHttp | `com.squareup.okhttp3:okhttp` (https://square.github.io/okhttp/) | Apache-2.0 | Bundles Mozilla Public Suffix List data under **MPL-2.0** (see below). |
 | Okio | `com.squareup.okio:okio` (https://square.github.io/okio/) | Apache-2.0 | Direct runtime dependency of OkHttp. |
@@ -29,6 +31,16 @@ Binary distributions (Android APKs, Python wheels, and container images) bundle 
 | HTTPX & httpcore | https://github.com/encode/httpx | BSD-3-Clause | |
 | certifi | https://github.com/certifi/python-certifi | **MPL-2.0** | Transitive CA bundle dependency of HTTPX; unmodified upstream source available at https://github.com/certifi/python-certifi. |
 | typing_extensions | https://github.com/python/typing_extensions | PSF-2.0 | |
+
+## Desktop Runtime and Packaging
+
+| Component | Upstream | License | Notes |
+| --- | --- | --- | --- |
+| PySide6-Essentials, Shiboken6 & Qt 6 | [Qt for Python](https://doc.qt.io/qtforpython-6/) · [PySide6 source releases](https://download.qt.io/official_releases/QtForPython/pyside6/) · [Qt 6 source archives](https://download.qt.io/official_releases/qt/) · [PySide/Shiboken Git](https://code.qt.io/cgit/pyside/pyside-setup.git/) | LGPL-3.0 | The onedir layout keeps Qt dynamic libraries, plugins, and Python bindings separate and replaceable with compatible builds (macOS: `Contents/Frameworks` & `Contents/Resources`, re-sign locally after replacement; Windows: `AgentMonitor/_internal`). Exact packaged version numbers and version-matched corresponding-source URLs are emitted alongside every desktop build in `LGPL_CORRESPONDING_SOURCES.txt` (verified in `SHA256SUMS.txt`). Full GPL-3.0 and LGPL-3.0 texts ship in `licenses/`. |
+| zeroconf | [python-zeroconf](https://github.com/python-zeroconf/python-zeroconf) · [PyPI source distributions](https://pypi.org/project/zeroconf/#history) | LGPL-2.1-or-later | Provides Bonjour-compatible DNS-SD/mDNS. Modules and extensions remain separate in the onedir distribution, with the full upstream LGPL-2.1 license text retained in wheel metadata and the exact version-matched corresponding-source URL recorded in `LGPL_CORRESPONDING_SOURCES.txt`. |
+| cryptography | [Cryptography](https://github.com/pyca/cryptography) | Apache-2.0 OR BSD-3-Clause | Official macOS and Windows wheels statically link OpenSSL in the extension. This product includes software developed by the OpenSSL Project for use in the OpenSSL Toolkit. OpenSSL 3.x is distributed under [Apache-2.0](https://www.openssl.org/source/license.html), with its upstream notice in `licenses/OpenSSL-3.txt`. |
+| keyring | [Python Keyring](https://github.com/jaraco/keyring) | MIT | Access to operating-system credential backends. |
+| PyInstaller | [PyInstaller licensing](https://pyinstaller.org/en/stable/license.html) | GPL-2.0 with bundling exception and Apache-2.0 for designated files | Build-time tool. Its bundled bootloader and runtime support are covered by the upstream exceptions and applicable notices. |
 
 ## Development & Test-Only Dependencies (Not Shipped in Release Binaries)
 

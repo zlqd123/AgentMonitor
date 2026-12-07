@@ -253,3 +253,114 @@ def test_install_templates_are_fast_observation_only_and_use_expected_events():
         wrapper = ROOT / "integrations" / source / "observe.py"
         result = subprocess.run([sys.executable, "-IB", str(wrapper)], input=b"{}", capture_output=True, timeout=3)
         assert (result.returncode, result.stdout, result.stderr) == (0, b"{}\n", b"")
+
+
+def test_shared_dispatch_ignores_unknown_source_without_codex_fallback(monkeypatch):
+    from collector.adapters import codex_hook
+    from collector.hook_cli import observe_record
+
+    def forbidden_fallback(*args, **kwargs):
+        raise AssertionError("Unknown sources must never enter the Codex adapter")
+
+    monkeypatch.setattr(codex_hook, "observe", forbidden_fallback)
+    with Outbox(":memory:") as queue:
+        observe_record(record("SessionStart"), "unrecognized", redactor(), queue)
+        assert events(queue) == []
+
+
+@pytest.mark.parametrize("condition", ["disabled", "dead", "missing", "corrupt", "stale", "active"])
+@pytest.mark.parametrize("source", ["codex_cli", "dsh", "zcode", "workbuddy"])
+def test_hook_helper_neutral_while_stopped_and_routed_when_active(tmp_path, monkeypatch, capsys, condition, source):
+    # Keep this local hook unit independent of optional TLS/mDNS integration dependencies.
+    from contextlib import nullcontext
+    from dataclasses import asdict
+    from io import BytesIO
+    import os
+    from types import SimpleNamespace
+    from uuid import uuid4
+    from collector.outbox import profile_outbox_path
+    from desktop_runtime import hook_entry
+    from desktop_runtime.profiles import RuntimeState, core_lease_path
+    from platform_adapters.locks import ProcessLock
+
+    data = tmp_path / "中文 空格"
+    data.mkdir()
+    profile = str(uuid4())
+    mapping, state = data / "映射.json", data / "runtime-state.json"
+    mapping.write_text("{}")
+    outbox = profile_outbox_path(data / "profiles", profile)
+    runtime = RuntimeState(1, condition != "disabled", profile, 1, str(uuid4()), os.getpid(),
+                           str(mapping), str(data / "profiles"))
+    if condition != "missing":
+        state.write_text(json.dumps(asdict(runtime)) if condition != "corrupt" else "{beta", encoding="utf-8")
+    if condition == "dead":
+        monkeypatch.setattr(hook_entry, "is_pid_alive", lambda pid: False)
+    record = {"hook_event_name": "SessionStart", "session_id": "test-session", "cwd": str(data)}
+    if source == "dsh":
+        record = {"session_id": "test-session", "seq": 1, "cwd": str(data),
+                  "event": {"type": "turn/start", "data": {"turn": 0}}}
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(buffer=BytesIO(json.dumps(record).encode())))
+    lease = ProcessLock(core_lease_path(state, runtime)) if condition != "stale" else nullcontext()
+    with lease:
+        assert hook_entry.run_hook_helper(["--source", source, "--state", str(state)]) == 0
+    assert capsys.readouterr().out == "{}\n"
+    assert outbox.is_file() == (condition == "active")
+    if condition == "active":
+        with Outbox(outbox) as queue:
+            event = queue.peek()
+            assert event["event_type"] == ("turn.started" if source == "dsh" else "run.started")
+            assert event["payload"]["source"] == source
+            assert event["producer_id"] == "desktop-collector"
+
+
+@pytest.mark.parametrize(("source", "agent"), [
+    ("codex_cli", "codex"), ("codex_desktop", "codex"), ("claude_code", "claude"),
+    ("antigravity", "antigravity"), ("dsh", "dsh"), ("zcode", "zcode"), ("workbuddy", "workbuddy"),
+])
+def test_status_keeps_exact_source_activity_and_delivered_session_signal(tmp_path, source, agent):
+    from desktop_runtime._core_status import inspect_activity
+
+    path = tmp_path / "outbox.sqlite"
+    with Outbox(path) as queue:
+        identity = Redactor().independent(source, "synthetic-status-session", None)
+        event = queue.observe_hook(identity, "run.started")
+    signals, recent = inspect_activity(path, None, True)
+    assert set(signals) == {agent}
+    assert signals[agent][1] is True
+    assert recent == [{"source": source, "kind": "run.started", "observed_at": event["observed_at"]}]
+    with Outbox(path) as queue:
+        queue.acknowledge(event["event_id"])
+    # Once delivered, the exact source must still come from the persisted session query.
+    assert inspect_activity(path, None, False) == ({agent: (signals[agent][0], False)}, [])
+
+
+@pytest.mark.parametrize("source", ["dsh", "zcode", "workbuddy"])
+def test_status_reads_new_source_recent_activity_from_relay(tmp_path, source):
+    from desktop_runtime._core_status import inspect_activity
+
+    with Outbox(":memory:") as queue:
+        identity = Redactor().independent(source, "synthetic-relay-session", None)
+        event = queue.observe_hook(identity, "run.started")
+    path = tmp_path / "relay.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("CREATE TABLE events (cursor_seq INTEGER PRIMARY KEY, event_json TEXT NOT NULL)")
+        db.execute("INSERT INTO events VALUES(?,?)", (1, json.dumps(event)))
+        db.commit()
+    signals, recent = inspect_activity(None, path, True)
+    assert set(signals) == {source}
+    assert signals[source][1] is True
+    assert recent == [{"source": source, "kind": "run.started", "observed_at": event["observed_at"]}]
+
+
+def test_status_excludes_unknown_sources_from_sessions_and_recent_activity(tmp_path):
+    from desktop_runtime._core_status import inspect_activity
+
+    path = tmp_path / "outbox.sqlite"
+    with Outbox(path) as queue:
+        identity = Redactor().independent("dsh", "synthetic-unknown-session", None)
+        event = queue.observe_hook(identity, "run.started")
+        identity["source"] = event["payload"]["source"] = "dsh') OR 1=1 --"
+        with queue.transaction():
+            queue.db.execute("UPDATE hook_sessions SET identity=?", (json.dumps(identity),))
+            queue.db.execute("UPDATE queue SET body=?", (json.dumps(event),))
+    assert inspect_activity(path, None, True) == ({}, [])

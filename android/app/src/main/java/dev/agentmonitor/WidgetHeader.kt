@@ -31,11 +31,17 @@ import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.math.ceil
 
-internal data class WidgetTimes(val data: String, val mac: String, val sameMinute: Boolean = false) {
+internal data class WidgetTimes(
+    val data: String, val mac: String, val sameMinute: Boolean = false, val verified: Boolean = false,
+) {
     fun dataLabel(short: Boolean) = (if (short) "数 " else "数据 ") + data
     fun macLabel(short: Boolean) = (if (short) "心 " else "心跳 ") + mac
-    fun together(short: Boolean) = if (sameMinute) "同步 $data" else "${dataLabel(short)} · ${macLabel(short)}"
-    val description get() = "数据截至${data}，Mac 最后心跳${mac}"
+    fun together(short: Boolean) = when {
+        verified -> if (data == "—") "尚未同步" else "最后更新 $data"
+        sameMinute -> "同步 $data"
+        else -> "${dataLabel(short)} · ${macLabel(short)}"
+    }
+    val description get() = if (verified) together(false) else "数据截至${data}，电脑最后心跳${mac}"
 }
 
 internal fun widgetTimes(
@@ -53,7 +59,7 @@ internal fun widgetTimes(
 
 internal fun widgetHealth(link: LinkHealth, sample: Boolean): String {
     val label = when (link) {
-        LinkHealth.ONLINE -> "Mac 在线"
+        LinkHealth.ONLINE -> "电脑在线"
         LinkHealth.RELAY_DISCONNECTED -> "○ 中继断开"
         LinkHealth.COLLECTOR_STALE -> "○ 心跳过期"
         LinkHealth.UNSYNCED -> "○ 同步中"
@@ -156,7 +162,7 @@ internal fun WidgetHeader(context: Context, plan: WidgetHeaderPlan, density: Flo
                     val description = when {
                         !plan.splitTimes -> times.description
                         index == 0 -> "数据截至${times.data}"
-                        else -> "Mac 最后心跳${times.mac}"
+                        else -> "电脑最后心跳${times.mac}"
                     }
                     Text(time, GlanceModifier.semantics { contentDescription = description }, style = timeStyle)
                 }

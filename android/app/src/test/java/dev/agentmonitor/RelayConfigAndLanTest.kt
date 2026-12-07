@@ -2,6 +2,7 @@ package dev.agentmonitor
 
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.time.Instant
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -40,7 +41,7 @@ class RelayConfigAndLanTest {
             assertEquals(first, restored)
             val result = PairingUriParser.parse(uri(url), allowDebugLoopback = false, allowLanHttp = true)
             assertTrue(url, result is PairingParseResult.Success)
-            assertEquals(first, (result as PairingParseResult.Success).draft.config)
+            assertEquals(first, ((result as PairingParseResult.Success).draft as PairingDraft.Remote).config)
         }
     }
 
@@ -86,6 +87,44 @@ class RelayConfigAndLanTest {
         assertEquals(if (BuildConfig.ALLOW_LAN_HTTP) "agentmonitorlan" else "agentmonitor", BuildConfig.PAIRING_SCHEME)
         assertNotNull(RelayConfig.parse("https://relay.example.com", viewer))
         assertEquals(BuildConfig.ALLOW_LAN_HTTP, RelayConfig.parse(lanOrigins.first(), viewer) != null)
+    }
+
+    @Test fun v2DesktopPairingAlwaysKeepsHttpsAndItsIdentityInBothBuildPolicies() {
+        val now = Instant.ofEpochSecond(1_800_000_000)
+        val device = "12345678-1234-4abc-9def-1234567890ab"
+        val fingerprint = "sha256:" + "A".repeat(43)
+        val fields = "v=2&mode=lan&device_id=$device&name=Desktop&host=192.0.2.8&port=8765" +
+            "&fp=$fingerprint&secret=${"B".repeat(43)}&exp=${now.epochSecond + 300}"
+        for (lan in listOf(false, true)) {
+            val schemes = if (lan) listOf("agentmonitor", "agentmonitorlan") else listOf("agentmonitor")
+            for (scheme in schemes) {
+                val raw = "$scheme://pair?$fields"
+                val parsed = PairingUriParser.parse(raw, allowDebugLoopback = false, now = now, allowLanHttp = lan)
+                val draft = (parsed as PairingParseResult.Success).draft as PairingDraft.Lan
+                assertTrue(draft.endpoint.isHttps)
+                assertEquals(device, draft.deviceId)
+                assertEquals(fingerprint, draft.spkiFingerprint)
+                assertTrue(PairingUriParser.parse(raw.replace("host=192.0.2.8", "host=http%3A%2F%2F192.0.2.8"),
+                    now = now, allowLanHttp = lan) is PairingParseResult.Failure)
+            }
+        }
+    }
+
+    @Test fun cameraDisabledBuildStillStagesManualPairingForExplicitConfirmation() {
+        assertFalse(BuildConfig.ENABLE_QR_SCANNER)
+        val state = ConnectSheetState()
+        state.pairingInput = uri("https://relay.example.com", BuildConfig.PAIRING_SCHEME)
+        state.stage(state.pairingInput)
+        assertTrue(state.open)
+        assertFalse(state.scannerOpen)
+        assertTrue(state.draft is PairingDraft.Remote)
+        assertEquals("", state.pairingInput)
+        assertFalse(state.draft.toString().contains(viewer))
+        state.pairingInput = "unfinished private input"
+        state.close()
+        assertNull(state.draft)
+        assertEquals("", state.pairingInput)
+        assertFalse(state.open)
     }
 
     @Test fun viewerCredentialIsAttachedOnlyToTheConfiguredOrigin() {
